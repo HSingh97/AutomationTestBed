@@ -37,6 +37,7 @@ AUTO_DL_UL_RATIO = "auto"
 AUTO_TREX_TRAFFIC_RATIO = "50:50"
 from traffic.dut_radio_config import (
     configure_bandwidth_profile,
+    ensure_shaping_disabled,
     configure_mcs_profile,
 )
 from traffic.link_stats import fetch_link_clients, resolve_cpe_hosts_for_run, validate_operating_rates
@@ -1053,6 +1054,13 @@ def run_performance_matrix(args: argparse.Namespace) -> dict[str, object]:
             print(f"[WARN] Testbed summary collection failed: {exc}")
 
         asyncio.run(_ensure_dut_ready(recovery_manager, dut_ssh_ip))
+        ensure_shaping_disabled(
+            dut_ssh_ip,
+            dut_user,
+            dut_password,
+            args.radio_index,
+            cpe_hosts,
+        )
     else:
         print("[CONFIG] Skipping DUT recovery/radio config (--skip-dut-config); TRex traffic only")
 

@@ -2016,6 +2016,78 @@ def wait_for_dfs_cac(
         time.sleep(5)
 
 
+def _shaping_is_off(raw: str) -> bool:
+    token = raw.strip().split()[-1] if str(raw or "").strip() else ""
+    return token in {"0", "off", "disable", "disabled"}
+
+
+def ensure_shaping_disabled(
+    bts_ip: str,
+    user: str,
+    password: str,
+    radio_idx: int,
+    cpe_hosts: list[str] | None = None,
+    *,
+    ssh_timeout_s: int = 60,
+) -> None:
+    """Set advwireless.athN.shaping=0 on the BTS and every CPE before throughput.
+
+    remote_exec.sh 1 broadcasts the same ucidyn command to the BTS and all SUs.
+    """
+    key = f"advwireless.ath{radio_idx}.shaping"
+    needs_apply = False
+    try:
+        bts_val = _read_uci(bts_ip, user, password, f"uci get {key}")
+    except Exception as exc:
+        bts_val = ""
+        print(f"[CONFIG] Could not read BTS {key} ({exc})")
+    if _shaping_is_off(bts_val):
+        print(f"[CONFIG] BTS {key} already 0")
+    else:
+        print(f"[CONFIG] BTS {key} is {bts_val.strip() or 'unset'} — setting 0")
+        needs_apply = True
+
+    for host in [str(item).strip() for item in (cpe_hosts or []) if str(item).strip()]:
+        try:
+            raw = run_ssh_command(
+                bts_ip,
+                user,
+                password,
+                _cpe_ssh_relay_command(host, password, f"uci get {key}"),
+                timeout_s=25,
+            )
+        except Exception as exc:
+            print(f"[CONFIG] CPE {host} {key} unread ({exc}) — will set 0")
+            needs_apply = True
+            continue
+        if _shaping_is_off(raw):
+            print(f"[CONFIG] CPE {host} {key} already 0")
+        else:
+            print(f"[CONFIG] CPE {host} {key} is {raw.strip() or 'unset'} — setting 0")
+            needs_apply = True
+
+    if not needs_apply:
+        print(f"[CONFIG] {key}=0 on BTS and CPEs — leaving the radio alone")
+        return
+
+    inner = f"ucidyn set {key} 0"
+    run_ssh_command(
+        bts_ip,
+        user,
+        password,
+        RootCommands.remote_exec_command(DEFAULT_REMOTE_EXEC_BROADCAST_SU, inner),
+        timeout_s=ssh_timeout_s,
+    )
+    run_ssh_command(
+        bts_ip,
+        user,
+        password,
+        RootCommands.remote_apply_all_su(),
+        timeout_s=ssh_timeout_s,
+    )
+    print(f"[CONFIG] {key}=0 applied on BTS and CPEs")
+
+
 def configure_bandwidth_profile(
     bts_ip: str,
     user: str,

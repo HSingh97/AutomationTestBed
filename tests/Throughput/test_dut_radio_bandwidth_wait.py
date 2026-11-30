@@ -1,6 +1,7 @@
 from unittest.mock import patch
 
 from traffic.dut_radio_config import (
+    ensure_shaping_disabled,
     _read_configured_channel,
     cac_log_state,
     configure_bandwidth_profile,
@@ -115,6 +116,46 @@ def test_configured_channel_is_advwireless_only():
 
     assert channel == 100
     assert seen == ["uci get advwireless.ath1.channel"]
+
+
+def test_shaping_is_set_on_bts_and_cpes_when_not_zero():
+    commands = []
+
+    def fake_ssh(ip, user, password, command, *, timeout_s=30):
+        commands.append(command)
+        if "uci get" in command:
+            return "1"
+        return "ok"
+
+    with patch("traffic.dut_radio_config._read_uci", return_value="1"):
+        with patch("traffic.dut_radio_config.run_ssh_command", side_effect=fake_ssh):
+            ensure_shaping_disabled(
+                "10.0.0.1",
+                "root",
+                "pw",
+                1,
+                ["192.168.3.21"],
+            )
+
+    joined = "\n".join(commands)
+    assert "ucidyn set advwireless.ath1.shaping 0" in joined
+    assert "remote_exec.sh 1" in joined
+    assert "ucidyn apply" in joined
+
+
+def test_shaping_already_zero_is_left_alone():
+    with patch("traffic.dut_radio_config._read_uci", return_value="0"):
+        with patch("traffic.dut_radio_config.run_ssh_command", return_value="0") as mock_ssh:
+            ensure_shaping_disabled(
+                "10.0.0.1",
+                "root",
+                "pw",
+                1,
+                ["192.168.3.21"],
+            )
+
+    assert mock_ssh.call_count == 1
+    assert "uci get advwireless.ath1.shaping" in mock_ssh.call_args.args[3]
 
 
 def test_dfs_channel_and_cac_log():
