@@ -1,6 +1,7 @@
 from unittest.mock import patch
 
 from traffic.dut_radio_config import (
+    _read_configured_channel,
     cac_log_state,
     configure_bandwidth_profile,
     configure_bts_bandwidth_ratio,
@@ -98,6 +99,22 @@ def test_configure_radio_profile_applies_bandwidth_without_pre_link_gate():
     mock_wait.assert_called_once()
     assert mock_wait.call_args.kwargs["phase"] == "after bandwidth apply"
     assert report.get("bandwidth_skipped") is False
+
+
+def test_configured_channel_is_advwireless_only():
+    seen = []
+
+    def fake_uci(ip, user, password, cmd):
+        seen.append(cmd)
+        if "advwireless" in cmd:
+            return "100"
+        return "48"
+
+    with patch("traffic.dut_radio_config._read_uci", side_effect=fake_uci):
+        channel = _read_configured_channel("10.0.0.1", "root", "pw", 1)
+
+    assert channel == 100
+    assert seen == ["uci get advwireless.ath1.channel"]
 
 
 def test_dfs_channel_and_cac_log():

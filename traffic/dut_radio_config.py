@@ -1955,17 +1955,13 @@ def _read_configured_channel(
     password: str,
     radio_idx: int,
 ) -> int | None:
-    for command in (
-        f"uci get wireless.wifi{radio_idx}.channel",
-        f"uci get advwireless.ath{radio_idx}.channel",
-    ):
-        try:
-            raw = _read_uci(ip, user, password, command)
-        except Exception:
-            continue
-        token = raw.strip().split()[-1] if raw.strip() else ""
-        if token.isdigit() and int(token) > 0:
-            return int(token)
+    """Live channel is advwireless.athN.channel. wireless.wifiN.channel stays stale."""
+    raw = _read_uci(
+        ip, user, password, f"uci get advwireless.ath{radio_idx}.channel"
+    )
+    token = raw.strip().split()[-1] if raw.strip() else ""
+    if token.isdigit() and int(token) > 0:
+        return int(token)
     return None
 
 
@@ -2108,13 +2104,6 @@ def configure_bandwidth_profile(
                 password,
                 f"uci get advwireless.ath{radio_idx}.channel",
             ).strip()
-            if not actual_chan or actual_chan == "uci: Entry not found":
-                actual_chan = _read_uci(
-                    bts_ip,
-                    user,
-                    password,
-                    f"uci get wireless.wifi{radio_idx}.channel",
-                ).strip()
             if actual_chan != str(int(channel)):
                 print(
                     f"[CONFIG] Bandwidth/ratio already match but channel "

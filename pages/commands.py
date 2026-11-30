@@ -247,15 +247,9 @@ class RootCommands:
             f"ucidyn set ath{radio_idx}qos.qoscfg.dlulratio {dl_ul_percent}",
         ]
         if channel is not None:
-            # Live RF channel for this platform is advwireless.athN.channel.
-            # Keep wireless.wifiN.channel in sync so LuCI/UCI readers agree.
             commands.insert(
                 0,
                 f"ucidyn set advwireless.ath{radio_idx}.channel {int(channel)}",
-            )
-            commands.insert(
-                1,
-                f"ucidyn set wireless.wifi{radio_idx}.channel {int(channel)}",
             )
         commands.append("ucidyn apply")
         return commands
