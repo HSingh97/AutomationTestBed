@@ -1,0 +1,447 @@
+// Traffic shaping sweep. Runs only on qa-lab-01.
+// Sets advwireless.ath1.dllmt / ullmt, leaves DDRS enabled, and checks
+// that bidirectional throughput stays on the cap.
+// Report: Senao_Traffic_Shaping_<build>_Report_<date>.html
+
+def archiveBuildArtifacts(pattern, allowEmpty = false) {
+    step([
+        $class: 'ArtifactArchiver',
+        artifacts: pattern,
+        fingerprint: true,
+        onlyIfSuccessful: false,
+        allowEmptyArchive: allowEmpty,
+    ])
+}
+
+def selectedValues(String paramName, List order) {
+    def raw = params[paramName]
+    def text = raw == null ? '' : raw.toString()
+    text = text.replace('[', '').replace(']', '')
+    def picked = text.split(',').collect { it.toString().trim() }.findAll { it }
+    def allowed = order.collect { it.toString() }
+    def unknown = picked.findAll { !allowed.contains(it.toString()) }
+    if (!unknown.isEmpty()) {
+        error("Unknown ${paramName}: ${unknown.join(', ')}")
+    }
+    return allowed.findAll { picked.contains(it.toString()) }
+}
+
+def wholeNumber(String name) {
+    def text = (params[name] ?: '').toString().trim()
+    if (!(text ==~ /[1-9][0-9]*/)) {
+        error("${name} must be a whole number, 1 or more.")
+    }
+    return text
+}
+
+def ipv4(String name, String fallback) {
+    def text = (params[name] ?: fallback).toString().trim()
+    if (!(text ==~ /\d{1,3}(\.\d{1,3}){3}/)) {
+        error("${name} must be an IPv4 address, got: ${text}")
+    }
+    return text
+}
+
+properties([
+    disableConcurrentBuilds(),
+    parameters([
+        [
+            $class: 'ChoiceParameter',
+            choiceType: 'PT_CHECKBOX',
+            description: '',
+            filterLength: 1,
+            filterable: false,
+            name: 'BANDWIDTH',
+            randomName: 'shape-bw',
+            script: [
+                $class: 'GroovyScript',
+                fallbackScript: [
+                    $class: 'SecureGroovyScript',
+                    sandbox: true,
+                    script: 'return []'
+                ],
+                script: [
+                    $class: 'SecureGroovyScript',
+                    sandbox: false,
+                    script: 'return ["HT20":"HT20:selected","HT40+":"HT40+:selected","HT80":"HT80:selected"]'
+                ]
+            ]
+        ],
+        [
+            $class: 'ChoiceParameter',
+            choiceType: 'PT_CHECKBOX',
+            description: '',
+            filterLength: 1,
+            filterable: false,
+            name: 'LIMITS',
+            randomName: 'shape-lim',
+            script: [
+                $class: 'GroovyScript',
+                fallbackScript: [
+                    $class: 'SecureGroovyScript',
+                    sandbox: true,
+                    script: 'return []'
+                ],
+                script: [
+                    $class: 'SecureGroovyScript',
+                    sandbox: true,
+                    script: 'return ["10/10":"10/10:selected","20/20":"20/20:selected","30/30":"30/30:selected","40/40":"40/40:selected","50/50":"50/50:selected","60/60":"60/60:selected","70/70":"70/70:selected","80/80":"80/80:selected","90/90":"90/90:selected","100/100":"100/100:selected"]'
+                ]
+            ]
+        ],
+        [
+            $class: 'StringParameterDefinition',
+            name: 'BTS IP',
+            defaultValue: '192.168.3.20',
+            description: ''
+        ],
+        [
+            $class: 'StringParameterDefinition',
+            name: 'CPE IP',
+            defaultValue: '192.168.3.21',
+            description: ''
+        ],
+        [
+            $class: 'StringParameterDefinition',
+            name: 'Packet size',
+            defaultValue: '1500',
+            description: ''
+        ],
+        [
+            $class: 'StringParameterDefinition',
+            name: 'Seconds each',
+            defaultValue: '30',
+            description: ''
+        ],
+        [
+            $class: 'StringParameterDefinition',
+            name: 'SU count',
+            defaultValue: '1',
+            description: ''
+        ],
+        [
+            $class: 'StringParameterDefinition',
+            name: 'TRex server IP',
+            defaultValue: '192.168.1.2',
+            description: ''
+        ],
+        [
+            $class: 'DynamicReferenceParameter',
+            choiceType: 'ET_FORMATTED_HIDDEN_HTML',
+            description: '',
+            name: 'SHAPE_LAYOUT',
+            omitValueField: true,
+            randomName: 'shape-layout',
+            referencedParameters: '',
+            script: [
+                $class: 'GroovyScript',
+                fallbackScript: [
+                    $class: 'SecureGroovyScript',
+                    sandbox: false,
+                    script: 'return ""'
+                ],
+                script: [
+                    $class: 'SecureGroovyScript',
+                    sandbox: false,
+                    script: '''return """<style>
+#ecp_shape-bw, #ecp_shape-lim {
+  float: none !important;
+  overflow: visible !important;
+  height: auto !important;
+  width: 100% !important;
+  max-height: none !important;
+}
+.jenkins-form-item:has(#ecp_shape-bw) .active-choice,
+.jenkins-form-item:has(#ecp_shape-bw) .setting-main,
+.jenkins-form-item:has(#ecp_shape-lim) .active-choice,
+.jenkins-form-item:has(#ecp_shape-lim) .setting-main {
+  width: 100% !important;
+  align-items: stretch !important;
+}
+#ecp_shape-bw > div, #ecp_shape-bw > table {
+  display: grid !important;
+  grid-template-columns: repeat(3, minmax(140px, 1fr));
+  column-gap: 24px;
+  width: 100% !important;
+}
+#ecp_shape-lim > div, #ecp_shape-lim > table {
+  display: grid !important;
+  grid-template-columns: repeat(auto-fill, minmax(120px, 1fr));
+  column-gap: 18px;
+  row-gap: 6px;
+  width: 100% !important;
+}
+#ecp_shape-bw .tr, #ecp_shape-lim .tr { white-space: nowrap !important; }
+.jenkins-form-item:has(input[name="name"][value="SHAPE_LAYOUT"]) { display: none !important; }
+#shape-lim-actions { display: flex; gap: 8px; margin: 0 0 10px; }
+#shape-selection-summary { font-size: 15px; line-height: 1.45; padding: 8px 0 4px; }
+</style>
+<script>
+(function () {
+  function count(id) {
+    var n = 0;
+    document.querySelectorAll("#" + id + " input[type=checkbox]").forEach(function (el) {
+      if (el.checked) n += 1;
+    });
+    return n;
+  }
+  function seconds() {
+    var hidden = document.querySelector('input[name="name"][value="Seconds each"]');
+    var row = hidden ? hidden.closest(".jenkins-form-item") : null;
+    var field = row ? row.querySelector("input.jenkins-input") : null;
+    var n = field ? parseInt(field.value, 10) : 30;
+    return n > 0 ? n : 30;
+  }
+  function format(mins) {
+    var h = Math.floor(mins / 60);
+    var m = mins % 60;
+    if (h > 0) return m ? "~" + h + "h " + m + "m" : "~" + h + "h";
+    return "~" + m + "m";
+  }
+  function sync() {
+    var bw = count("ecp_shape-bw");
+    var limits = count("ecp_shape-lim");
+    var runs = bw * limits;
+    var each = seconds();
+    var mins = Math.round(runs * (each + 90) / 60);
+    var bar = document.getElementById("shape-selection-summary");
+    if (!bar) {
+      bar = document.createElement("div");
+      bar.id = "shape-selection-summary";
+      var button = document.querySelector("button.jenkins-button--primary");
+      var host = button ? button.parentNode : null;
+      if (host && host.parentNode) host.parentNode.insertBefore(bar, host);
+    }
+    if (!runs) {
+      bar.innerHTML = '<span style="color:#667">Tick at least one bandwidth and one limit. The total updates here, then press Build.</span>';
+      return;
+    }
+    bar.innerHTML = '<strong>' + runs + ' runs</strong> &nbsp;·&nbsp; <strong>' + format(mins) + '</strong><div style="color:#5f6b76;margin-top:2px">' + bw + ' bandwidths · ' + limits + ' limits · ' + each + 's traffic each · DDRS on</div>';
+  }
+  function setLimits(on) {
+    document.querySelectorAll("#ecp_shape-lim input[type=checkbox]").forEach(function (el) {
+      el.checked = on;
+      el.dispatchEvent(new Event("change", {bubbles: true}));
+    });
+  }
+  function mount() {
+    var grid = document.getElementById("ecp_shape-lim");
+    if (!grid || document.getElementById("shape-lim-actions")) return !!grid;
+    var bar = document.createElement("div");
+    bar.id = "shape-lim-actions";
+    var all = document.createElement("button");
+    all.type = "button";
+    all.className = "jenkins-button";
+    all.textContent = "Select all";
+    all.addEventListener("click", function (event) { event.preventDefault(); setLimits(true); });
+    var none = document.createElement("button");
+    none.type = "button";
+    none.className = "jenkins-button";
+    none.textContent = "Unselect all";
+    none.addEventListener("click", function (event) { event.preventDefault(); setLimits(false); });
+    bar.appendChild(all);
+    bar.appendChild(none);
+    grid.parentNode.insertBefore(bar, grid);
+    return true;
+  }
+  document.addEventListener("change", sync);
+  document.addEventListener("input", sync);
+  function boot() {
+    sync();
+    if (mount()) return;
+    var tries = 0;
+    var timer = setInterval(function () {
+      tries += 1;
+      if (mount() || tries > 20) clearInterval(timer);
+    }, 200);
+  }
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", boot);
+  else boot();
+})();
+</script>"""'''
+                ]
+            ]
+        ]
+    ])
+])
+
+pipeline {
+    agent { label 'test-qa-lab-01' }
+
+    options {
+        disableConcurrentBuilds()
+    }
+
+    environment {
+        TARGET_STAND = 'test-qa-lab-01'
+    }
+
+    stages {
+        stage('Prepare Testbed') {
+            steps {
+                script {
+                    def bandwidths = selectedValues('BANDWIDTH', ['HT20', 'HT40+', 'HT80'])
+                    def limitOrder = (1..10).collect { "${it * 10}/${it * 10}" }
+                    def limits = selectedValues('LIMITS', limitOrder)
+                    if (bandwidths.isEmpty() || limits.isEmpty()) {
+                        error('Tick at least one bandwidth and one limit.')
+                    }
+                    def packet = wholeNumber('Packet size')
+                    def seconds = wholeNumber('Seconds each')
+                    def suCount = wholeNumber('SU count')
+                    def trexIp = ipv4('TRex server IP', '192.168.1.2')
+                    def btsIp = ipv4('BTS IP', '192.168.3.20')
+                    def cpeIp = ipv4('CPE IP', '192.168.3.21')
+                    env.SHAPE_BANDWIDTHS = bandwidths.join(',')
+                    env.SHAPE_LIMITS = limits.join(',')
+                    env.SHAPE_PACKET = packet
+                    env.SHAPE_SECONDS = seconds
+                    env.SHAPE_SU = suCount
+                    env.SHAPE_TREX = trexIp
+                    env.SHAPE_BTS = btsIp
+                    env.SHAPE_CPE = cpeIp
+                    echo '------------------------------------------'
+                    echo 'UBR traffic shaping'
+                    echo 'Agent:       test-qa-lab-01'
+                    echo "Bandwidth:   ${env.SHAPE_BANDWIDTHS}"
+                    echo "Limits:      ${env.SHAPE_LIMITS}"
+                    echo 'DDRS:        enabled'
+                    echo "BTS:         ${btsIp}"
+                    echo "CPE:         ${cpeIp}"
+                    echo "Packet:      ${packet}"
+                    echo "Duration:    ${seconds}s"
+                    echo "SU count:    ${suCount}"
+                    echo "TRex server: ${trexIp}"
+                    echo '------------------------------------------'
+                }
+            }
+        }
+
+        stage('Install Dependencies') {
+            steps {
+                sh '''
+                    bash jenkins/ensure-system-deps.sh
+
+                    python3 -m venv venv
+                    venv/bin/pip install --upgrade pip
+                    venv/bin/pip install -r requirements.txt
+                '''
+            }
+        }
+
+        stage('Run Traffic Shaping') {
+            steps {
+                script {
+                    sh 'rm -rf reports/artifacts/Traffic_Shaping_* Senao_Traffic_Shaping_*.html || true'
+
+                    def cmd = new StringBuilder('PYTHONPATH=. venv/bin/python scripts/traffic_shaping.py')
+                    cmd.append(" --stand test-qa-lab-01")
+                    cmd.append(" --bts-ip '${env.SHAPE_BTS}'")
+                    cmd.append(" --cpe-ip '${env.SHAPE_CPE}'")
+                    cmd.append(" --bandwidths '${env.SHAPE_BANDWIDTHS}'")
+                    cmd.append(" --limits '${env.SHAPE_LIMITS}'")
+                    cmd.append(" --time ${env.SHAPE_SECONDS}")
+                    cmd.append(" --packet-size ${env.SHAPE_PACKET}")
+                    cmd.append(" --su-count ${env.SHAPE_SU}")
+                    cmd.append(" --trex-server '${env.SHAPE_TREX}'")
+                    cmd.append(' --bandwidth-apply-wait-s 60')
+                    cmd.append(' --su-link-wait-s 180')
+                    cmd.append(' --bandwidth-running-wait-s 20')
+                    cmd.append(' --deploy-client-script')
+
+                    def exitCode = sh(script: cmd.toString(), returnStatus: true)
+                    env.SHAPE_EXIT = "${exitCode}"
+
+                    def reportPath = sh(
+                        script: '''
+                            set -e
+                            latest=$(ls -t reports/artifacts/Traffic_Shaping_*_Grafana.html 2>/dev/null | head -1 || true)
+                            echo "$latest"
+                        ''',
+                        returnStdout: true
+                    ).trim()
+                    if (!reportPath) {
+                        error('Traffic shaping finished but no HTML report was found')
+                    }
+                    env.SHAPE_REPORT_RAW = reportPath
+                    echo "HTML report (raw): ${reportPath}"
+                    if (exitCode != 0) {
+                        unstable("Traffic shaping completed with failures (exit ${exitCode})")
+                    }
+                }
+            }
+        }
+
+        stage('Finalize Report') {
+            steps {
+                script {
+                    def senao = load 'jenkins/jenkins-common.groovy'
+                    def destFile = "${senao.standardReportBasename('Senao_Traffic_Shaping')}.html"
+                    sh """
+                        set -e
+                        latest=\$(ls -t reports/artifacts/Traffic_Shaping_*_Grafana.html | head -1)
+                        cp "\$latest" "${destFile}"
+                        csv="\${latest%.html}.csv"
+                        if [ -f "\$csv" ]; then
+                          cp "\$csv" "${destFile.replace('.html', '.csv')}"
+                        fi
+                    """
+                    env.SHAPE_REPORT = destFile
+                    echo "Standard report: ${destFile}"
+                }
+            }
+        }
+
+        stage('Archive Report') {
+            steps {
+                script {
+                    archiveBuildArtifacts('Senao_Traffic_Shaping_*.html')
+                    archiveBuildArtifacts('Senao_Traffic_Shaping_*.csv', true)
+                    archiveBuildArtifacts('reports/artifacts/Traffic_Shaping_*_Grafana.html', true)
+                    archiveBuildArtifacts('reports/artifacts/Traffic_Shaping_*.csv', true)
+                }
+            }
+        }
+    }
+
+    post {
+        always {
+            script {
+                def senao = load 'jenkins/jenkins-common.groovy'
+                def reportFile = env.SHAPE_REPORT ?: "${senao.standardReportBasename('Senao_Traffic_Shaping')}.html"
+                def hasReport = fileExists(reportFile)
+
+                if (hasReport) {
+                    senao.publishSenaoHtmlReport(reportFile, "Senao Traffic Shaping Report - Build ${env.BUILD_NUMBER}")
+                }
+
+                def detailsHtml = """\
+                    <p><strong>Bench:</strong> qa-lab-01</p>
+                    <p><strong>BTS:</strong> ${env.SHAPE_BTS ?: '—'}</p>
+                    <p><strong>CPE:</strong> ${env.SHAPE_CPE ?: '—'}</p>
+                    <p><strong>Bandwidth:</strong> ${env.SHAPE_BANDWIDTHS ?: '—'}</p>
+                    <p><strong>Limits:</strong> ${env.SHAPE_LIMITS ?: '—'}</p>
+                    <p><strong>DDRS:</strong> enabled</p>
+                    <p><strong>Duration:</strong> ${env.SHAPE_SECONDS ?: '—'}s per run</p>
+                    <p><strong>TRex server:</strong> ${env.SHAPE_TREX ?: '—'}</p>
+                """
+
+                try {
+                    senao.sendSenaoPipelineEmail([
+                        subjectPrefix: 'UBR Traffic Shaping',
+                        reportTitle: 'UBR Traffic Shaping Report',
+                        footerNote: 'DLLMT / ULLMT sweep with DDRS enabled',
+                        reportFile: hasReport ? reportFile : '',
+                        detailsHtml: detailsHtml
+                    ])
+                } catch (Exception exc) {
+                    echo "Email notification failed: ${exc.message}"
+                }
+                echo '-----------------------------------------'
+                echo 'Traffic shaping pipeline complete.'
+                echo "Report: ${hasReport ? reportFile : 'not generated'}"
+                echo '-----------------------------------------'
+            }
+        }
+    }
+}

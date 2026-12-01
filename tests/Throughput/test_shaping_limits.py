@@ -1,0 +1,64 @@
+from traffic.shaping_limits import (
+    judge_rate,
+    offer_mbps,
+    parse_limits,
+    shaping_ucidyn_commands,
+    uci_int,
+    uci_is_on,
+)
+
+
+def test_parse_limits_accepts_pairs_and_equal_values():
+    assert parse_limits("10/10, 20/20") == [(10, 10), (20, 20)]
+    assert parse_limits("10,30") == [(10, 10), (30, 30)]
+
+
+def test_parse_limits_rejects_blank_and_zero():
+    try:
+        parse_limits("  ")
+    except ValueError as exc:
+        assert "at least one" in str(exc)
+    else:
+        raise AssertionError("blank limits should fail")
+    try:
+        parse_limits("0/10")
+    except ValueError as exc:
+        assert "at least 1" in str(exc)
+    else:
+        raise AssertionError("zero limit should fail")
+
+
+def test_offer_is_four_times_the_cap_and_at_least_40():
+    assert offer_mbps(10) == 40
+    assert offer_mbps(20) == 80
+    assert offer_mbps(5) == 40
+
+
+def test_shaping_commands_set_both_limits_and_ddrs():
+    commands = shaping_ucidyn_commands(1, 10, 20)
+    assert commands == [
+        "ucidyn set advwireless.ath1.shaping 1",
+        "ucidyn set advwireless.ath1.dllmt 10",
+        "ucidyn set advwireless.ath1.ullmt 20",
+        "ucidyn set txparam.ath1.ddrsstatus 1",
+    ]
+
+
+def test_uci_helpers():
+    assert uci_int("10") == 10
+    assert uci_int("value is 20 Mbps") == 20
+    assert uci_is_on("1")
+    assert uci_is_on("enable")
+    assert not uci_is_on("0")
+    assert not uci_is_on("")
+
+
+def test_judge_rate_passes_near_the_cap_and_fails_when_uncapped():
+    ok, _ = judge_rate(10, 9.5)
+    assert ok
+    ok, detail = judge_rate(10, 40)
+    assert not ok
+    assert "above" in detail
+    ok, detail = judge_rate(10, 1)
+    assert not ok
+    assert "below" in detail
