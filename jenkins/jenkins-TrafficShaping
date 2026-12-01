@@ -216,7 +216,7 @@ properties([
       bar.innerHTML = '<span style="color:#667">Tick at least one bandwidth and one limit. The total updates here, then press Build.</span>';
       return;
     }
-    bar.innerHTML = '<strong>' + runs + ' runs</strong> &nbsp;·&nbsp; <strong>' + format(mins) + '</strong><div style="color:#5f6b76;margin-top:2px">' + bw + ' bandwidths · ' + limits + ' limits · ' + each + 's traffic each · DDRS on</div>';
+    bar.innerHTML = '<strong>' + runs + ' runs</strong> &nbsp;&middot;&nbsp; <strong>' + format(mins) + '</strong><div style="color:#5f6b76;margin-top:2px">' + bw + ' bandwidths &middot; ' + limits + ' limits &middot; ' + each + 's traffic each &middot; DDRS on</div>';
   }
   function setLimits(on) {
     document.querySelectorAll("#ecp_shape-lim input[type=checkbox]").forEach(function (el) {

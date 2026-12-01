@@ -1,3 +1,4 @@
+from traffic.shaping_report import live_series
 from traffic.shaping_limits import (
     judge_rate,
     mbps_to_kbps,
@@ -53,6 +54,25 @@ def test_uci_helpers():
     assert uci_is_on("enable")
     assert not uci_is_on("0")
     assert not uci_is_on("")
+
+
+def test_live_series_uses_received_rates_over_the_run():
+    points = live_series([
+        {
+            "timestamp": "2026-12-01 17:00:00",
+            "downlink": {"rx_mbps": 18.0},
+            "uplink": {"rx_mbps": 17.5},
+        },
+        {
+            "timestamp": "2026-12-01 17:00:05",
+            "downlink": {"rx_mbps": 20.2},
+            "uplink": {"rx_mbps": 19.4},
+        },
+    ])
+    assert points[0]["t"] == 0
+    assert points[1]["t"] == 5
+    assert points[1]["dl"] == 20.2
+    assert points[1]["ul"] == 19.4
 
 
 def test_judge_rate_passes_near_the_cap_and_fails_when_uncapped():

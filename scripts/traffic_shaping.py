@@ -7,8 +7,7 @@ DDRS stays enabled. TRex offers several times the cap in both directions.
 from __future__ import annotations
 
 import argparse
-import csv
-import html
+import re
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -20,6 +19,7 @@ if str(REPO_ROOT) not in sys.path:
 from config.defaults import PERFORMANCE_DEFAULTS, TRAFFIC_DEFAULTS
 from pages.commands import RootCommands
 from traffic.dut_radio_config import configure_bandwidth_profile, run_ssh_command
+from traffic.shaping_report import live_series, write_shaping_report
 from traffic.shaping_limits import (
     judge_rate,
     mbps_to_kbps,
@@ -124,102 +124,28 @@ def _apply_limits(
     )
 
 
+_FW_RE = re.compile(r"(\d+\.\d+\.\d+(?:\.\d+)?)")
+
+
+def _read_firmware(ip: str, user: str, password: str) -> str:
+    if not ip:
+        return ""
+    try:
+        raw = run_ssh_command(ip, user, password, "cat /etc/version", timeout_s=20)
+    except Exception as exc:
+        print(f"[SHAPING] Firmware unread on {ip} ({exc})")
+        return ""
+    match = _FW_RE.search(raw or "")
+    version = match.group(1) if match else ""
+    print(f"[SHAPING] Firmware {ip} {version or 'unknown'}")
+    return version
+
+
 def _mbps(section: dict | None, key: str) -> float:
     try:
         return float((section or {}).get(key) or 0.0)
     except (TypeError, ValueError):
         return 0.0
-
-
-def _write_report(path: Path, rows: list[dict], meta: dict) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    csv_path = path.with_suffix(".csv")
-    fields = [
-        "bandwidth",
-        "dllmt_mbps",
-        "ullmt_mbps",
-        "offer_dl",
-        "offer_ul",
-        "measured_dl_mbps",
-        "measured_ul_mbps",
-        "result",
-        "detail",
-    ]
-    with csv_path.open("w", newline="", encoding="utf-8") as handle:
-        writer = csv.DictWriter(handle, fieldnames=fields)
-        writer.writeheader()
-        for row in rows:
-            writer.writerow({key: row.get(key, "") for key in fields})
-
-    body = []
-    for row in rows:
-        result = str(row.get("result") or "")
-        pill = "ok" if result == "PASS" else "bad"
-        body.append(
-            "<tr>"
-            f"<td class='left'>{html.escape(str(row.get('bandwidth') or ''))}</td>"
-            f"<td class='num'>{html.escape(str(row.get('dllmt_mbps') or ''))}</td>"
-            f"<td class='num'>{html.escape(str(row.get('ullmt_mbps') or ''))}</td>"
-            f"<td class='num'>{html.escape(str(row.get('offer_dl') or ''))}</td>"
-            f"<td class='num'>{html.escape(str(row.get('offer_ul') or ''))}</td>"
-            f"<td class='num'>{html.escape(str(row.get('measured_dl_mbps') or ''))}</td>"
-            f"<td class='num'>{html.escape(str(row.get('measured_ul_mbps') or ''))}</td>"
-            f"<td class='num'><span class='pill {pill}'>{html.escape(result)}</span></td>"
-            f"<td class='left'>{html.escape(str(row.get('detail') or ''))}</td>"
-            "</tr>"
-        )
-    passed = sum(1 for row in rows if row.get("result") == "PASS")
-    document = f"""<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="utf-8"/>
-  <title>Traffic shaping · {html.escape(meta.get('bandwidths', ''))}</title>
-  <style>
-    body {{ margin: 0; font-family: "Segoe UI", system-ui, sans-serif; color: #1e293b; background: #f3f5f8; }}
-    .wrap {{ max-width: 1200px; margin: 24px auto; background: #fff; border: 1px solid #e2e7ee; border-radius: 16px; padding: 24px 28px 32px; }}
-    .eyebrow {{ font-size: 11px; letter-spacing: 0.16em; text-transform: uppercase; color: #94a3b8; font-weight: 700; }}
-    h1 {{ margin: 6px 0 8px; font-size: 32px; font-weight: 600; }}
-    .sub {{ color: #64748b; font-size: 14px; }}
-    table {{ width: 100%; border-collapse: collapse; margin-top: 18px; font-size: 14px; }}
-    th, td {{ padding: 10px 12px; border-bottom: 1px solid #eef2f6; }}
-    th {{ font-size: 11px; letter-spacing: 0.08em; text-transform: uppercase; color: #64748b; background: #f7f9fc; text-align: center; }}
-    td.num {{ text-align: center; font-variant-numeric: tabular-nums; }}
-    td.left, th.left {{ text-align: left; }}
-    .pill {{ display: inline-block; padding: 3px 10px; border-radius: 999px; font-weight: 700; font-size: 12px; }}
-    .pill.ok {{ color: #1f7a55; background: #eaf6f0; }}
-    .pill.bad {{ color: #b42318; background: #fef3f2; }}
-  </style>
-</head>
-<body>
-  <div class="wrap">
-    <div class="eyebrow">Senao traffic shaping</div>
-    <h1>Traffic shaping</h1>
-    <p class="sub">{html.escape(meta.get('summary', ''))} · {passed}/{len(rows)} passed</p>
-    <table>
-      <thead>
-        <tr>
-          <th class="left">Bandwidth</th>
-          <th>DL cap</th>
-          <th>UL cap</th>
-          <th>Offered DL</th>
-          <th>Offered UL</th>
-          <th>Measured DL</th>
-          <th>Measured UL</th>
-          <th>Result</th>
-          <th class="left">Detail</th>
-        </tr>
-      </thead>
-      <tbody>
-        {''.join(body)}
-      </tbody>
-    </table>
-  </div>
-</body>
-</html>
-"""
-    path.write_text(document, encoding="utf-8")
-    print(f"[REPORT] {path}")
-    print(f"[REPORT] {csv_path}")
 
 
 def run(args: argparse.Namespace) -> int:
@@ -255,11 +181,13 @@ def run(args: argparse.Namespace) -> int:
         REPO_ROOT / "reports" / "artifacts" / f"Traffic_Shaping_{stamp}_Grafana.html"
     )
 
+    bts_fw = _read_firmware(bts_ip, user, password)
+    cpe_fw = _read_firmware(cpe_ip, user, password)
     print("=" * 72)
     print("UBR TRAFFIC SHAPING")
     print(f"Stand:       {stand}")
-    print(f"BTS:         {bts_ip}")
-    print(f"CPE:         {cpe_ip or '(discovered from the BTS)'}")
+    print(f"BTS:         {bts_ip}  firmware {bts_fw or 'unknown'}")
+    print(f"CPE:         {cpe_ip or '(discovered from the BTS)'}  firmware {cpe_fw or 'unknown'}")
     print(f"Bandwidths:  {', '.join(bandwidths)}")
     print(f"Limits:      {', '.join(f'{dl}/{ul}' for dl, ul in limits)} Mbps")
     print(f"DDRS:        enabled")
@@ -296,10 +224,13 @@ def run(args: argparse.Namespace) -> int:
                     "bandwidth": bandwidth,
                     "dllmt_mbps": downlink,
                     "ullmt_mbps": uplink,
+                    "uci_dllmt_kbps": mbps_to_kbps(downlink),
+                    "uci_ullmt_kbps": mbps_to_kbps(uplink),
                     "offer_dl": offer_token(downlink),
                     "offer_ul": offer_token(uplink),
                     "measured_dl_mbps": "",
                     "measured_ul_mbps": "",
+                    "samples": [],
                     "result": "FAIL",
                     "detail": f"Bandwidth apply failed: {exc}",
                 })
@@ -313,10 +244,13 @@ def run(args: argparse.Namespace) -> int:
                 "bandwidth": bandwidth,
                 "dllmt_mbps": downlink,
                 "ullmt_mbps": uplink,
+                "uci_dllmt_kbps": mbps_to_kbps(downlink),
+                "uci_ullmt_kbps": mbps_to_kbps(uplink),
                 "offer_dl": offer_token(downlink),
                 "offer_ul": offer_token(uplink),
                 "measured_dl_mbps": "",
                 "measured_ul_mbps": "",
+                "samples": [],
                 "result": "FAIL",
                 "detail": "",
             }
@@ -371,6 +305,7 @@ def run(args: argparse.Namespace) -> int:
                 measured_ul = _mbps(result.get("uplink"), "rx_mbps")
                 row["measured_dl_mbps"] = f"{measured_dl:.2f}"
                 row["measured_ul_mbps"] = f"{measured_ul:.2f}"
+                row["samples"] = live_series(result.get("live_samples") or [])
                 dl_ok, dl_detail = judge_rate(downlink, measured_dl)
                 ul_ok, ul_detail = judge_rate(uplink, measured_ul)
                 row["result"] = "PASS" if dl_ok and ul_ok else "FAIL"
@@ -381,14 +316,17 @@ def run(args: argparse.Namespace) -> int:
                 print(f"[SHAPING] {label} FAIL — {exc}")
             rows.append(row)
 
-    summary = (
-        f"BTS {bts_ip} · DDRS on · caps via advwireless.ath{radio_idx}.dllmt / ullmt · "
-        f"{args.time}s each"
-    )
-    _write_report(
+    write_shaping_report(
         report_path,
         rows,
-        {"bandwidths": ", ".join(bandwidths), "summary": summary},
+        {
+            "bandwidths": ", ".join(bandwidths),
+            "bts_ip": bts_ip,
+            "cpe_ip": cpe_ip,
+            "bts_fw": bts_fw,
+            "cpe_fw": cpe_fw,
+            "duration_s": args.time,
+        },
     )
     failed = sum(1 for row in rows if row.get("result") != "PASS")
     print(f"[SHAPING] {len(rows) - failed}/{len(rows)} passed")
