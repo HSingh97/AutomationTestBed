@@ -47,7 +47,7 @@ def mbps_to_kbps(mbps: int) -> int:
 
 
 def shaping_ucidyn_commands(radio_idx: int, downlink_mbps: int, uplink_mbps: int) -> list[str]:
-    """Enable shaping, set both limits in kbps, and leave DDRS on. Broadcast to BTS and SUs."""
+    """Enable shaping, set both limits in kbps, and leave DDRS on."""
     idx = int(radio_idx)
     return [
         f"ucidyn set advwireless.ath{idx}.shaping 1",
@@ -55,6 +55,27 @@ def shaping_ucidyn_commands(radio_idx: int, downlink_mbps: int, uplink_mbps: int
         f"ucidyn set advwireless.ath{idx}.ullmt {mbps_to_kbps(uplink_mbps)}",
         f"ucidyn set txparam.ath{idx}.ddrsstatus 1",
     ]
+
+
+def shaping_apply_shell(
+    radio_idx: int,
+    downlink_mbps: int,
+    uplink_mbps: int,
+    *,
+    detach_apply: bool = False,
+) -> str:
+    """Direct ucidyn set plus ucidyn apply. Never remote_exec.
+
+    A CPE management session dies when apply restarts the radio, so that apply
+    is detached on the CPE itself. The caller still has to read the UCI back.
+    """
+    sets = " && ".join(shaping_ucidyn_commands(radio_idx, downlink_mbps, uplink_mbps))
+    if detach_apply:
+        return (
+            f"{sets} && (trap '' HUP; ucidyn apply >/tmp/ucidyn-shaping.log 2>&1 </dev/null &)"
+            " && echo SHAPING_APPLY_STARTED"
+        )
+    return f"{sets} && ucidyn apply"
 
 
 def uci_int(raw: str) -> int | None:

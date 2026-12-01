@@ -4,6 +4,7 @@ from traffic.shaping_limits import (
     mbps_to_kbps,
     offer_mbps,
     parse_limits,
+    shaping_apply_shell,
     shaping_ucidyn_commands,
     uci_int,
     uci_is_on,
@@ -45,6 +46,18 @@ def test_shaping_commands_store_limits_in_kbps():
         "ucidyn set advwireless.ath1.ullmt 20000",
         "ucidyn set txparam.ath1.ddrsstatus 1",
     ]
+
+
+def test_apply_shell_is_direct_ucidyn_not_remote_exec():
+    shell = shaping_apply_shell(1, 20, 20)
+    assert "remote_exec" not in shell
+    assert "ucidyn set advwireless.ath1.dllmt 20000" in shell
+    assert "ucidyn set advwireless.ath1.ullmt 20000" in shell
+    assert shell.endswith("ucidyn apply")
+    detached = shaping_apply_shell(1, 50, 50, detach_apply=True)
+    assert "remote_exec" not in detached
+    assert "ucidyn set advwireless.ath1.dllmt 50000" in detached
+    assert "ucidyn apply" in detached
 
 
 def test_uci_helpers():

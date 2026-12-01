@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import re
 import sys
+import time
 from datetime import datetime
 from pathlib import Path
 
@@ -17,7 +18,6 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from config.defaults import PERFORMANCE_DEFAULTS, TRAFFIC_DEFAULTS
-from pages.commands import RootCommands
 from traffic.dut_radio_config import configure_bandwidth_profile, run_ssh_command
 from traffic.shaping_report import live_series, write_shaping_report
 from traffic.shaping_limits import (
@@ -25,7 +25,7 @@ from traffic.shaping_limits import (
     mbps_to_kbps,
     offer_token,
     parse_limits,
-    shaping_ucidyn_commands,
+    shaping_apply_shell,
     uci_int,
     uci_is_on,
 )
@@ -60,68 +60,142 @@ def _read_uci(ip: str, user: str, password: str, key: str) -> str:
     return run_ssh_command(ip, user, password, f"uci get {key}", timeout_s=25)
 
 
-def _limits_already_set(
+def _read_limit_state(ip: str, user: str, password: str, radio_idx: int) -> dict:
+    return {
+        "shaping": _read_uci(ip, user, password, f"advwireless.ath{radio_idx}.shaping").strip(),
+        "dllmt": uci_int(_read_uci(ip, user, password, f"advwireless.ath{radio_idx}.dllmt")),
+        "ullmt": uci_int(_read_uci(ip, user, password, f"advwireless.ath{radio_idx}.ullmt")),
+        "ddrs": _read_uci(ip, user, password, f"txparam.ath{radio_idx}.ddrsstatus").strip(),
+    }
+
+
+def _state_matches(state: dict, downlink: int, uplink: int) -> bool:
+    return (
+        uci_is_on(str(state.get("shaping") or ""))
+        and state.get("dllmt") == mbps_to_kbps(downlink)
+        and state.get("ullmt") == mbps_to_kbps(uplink)
+        and uci_is_on(str(state.get("ddrs") or ""))
+    )
+
+
+def _format_state(state: dict | None) -> str:
+    if not state:
+        return "unreadable"
+    return (
+        f"shaping={state.get('shaping') or 'unset'} "
+        f"dllmt={state.get('dllmt')} kbps ullmt={state.get('ullmt')} kbps "
+        f"ddrs={state.get('ddrs') or 'unset'}"
+    )
+
+
+def _confirm_limits(
     ip: str,
     user: str,
     password: str,
     radio_idx: int,
     downlink: int,
     uplink: int,
-) -> bool:
-    try:
-        shaping = _read_uci(ip, user, password, f"advwireless.ath{radio_idx}.shaping")
-        dllmt = uci_int(_read_uci(ip, user, password, f"advwireless.ath{radio_idx}.dllmt"))
-        ullmt = uci_int(_read_uci(ip, user, password, f"advwireless.ath{radio_idx}.ullmt"))
-        ddrs = _read_uci(ip, user, password, f"txparam.ath{radio_idx}.ddrsstatus")
-    except Exception as exc:
-        print(f"[SHAPING] Could not read current limits ({exc})")
-        return False
+    *,
+    role: str,
+    timeout_s: float,
+) -> None:
     expect_dl = mbps_to_kbps(downlink)
     expect_ul = mbps_to_kbps(uplink)
-    ready = uci_is_on(shaping) and dllmt == expect_dl and ullmt == expect_ul and uci_is_on(ddrs)
-    print(
-        f"[SHAPING] BTS shaping={shaping.strip() or 'unset'} "
-        f"dllmt={dllmt} kbps ullmt={ullmt} kbps ddrs={ddrs.strip() or 'unset'} "
-        f"(target {expect_dl}/{expect_ul} kbps)"
+    deadline = time.monotonic() + timeout_s
+    last: dict | None = None
+    last_error = ""
+    while True:
+        try:
+            last = _read_limit_state(ip, user, password, radio_idx)
+            last_error = ""
+        except Exception as exc:
+            last = None
+            last_error = str(exc)
+        print(
+            f"[SHAPING] {role} {ip} {_format_state(last)} "
+            f"(target {expect_dl}/{expect_ul} kbps, DDRS on)"
+        )
+        if last is not None and _state_matches(last, downlink, uplink):
+            return
+        if time.monotonic() >= deadline:
+            seen = _format_state(last) if last is not None else last_error or "unreadable"
+            raise RuntimeError(
+                f"{role} {ip} limits did not apply: saw {seen}, "
+                f"expected dllmt={expect_dl} ullmt={expect_ul} with shaping and DDRS on. "
+                "Throughput was not started."
+            )
+        time.sleep(3)
+
+
+def _apply_on_radio(
+    ip: str,
+    user: str,
+    password: str,
+    radio_idx: int,
+    downlink: int,
+    uplink: int,
+    *,
+    role: str,
+    detach_apply: bool,
+) -> None:
+    try:
+        current = _read_limit_state(ip, user, password, radio_idx)
+    except Exception as exc:
+        current = None
+        print(f"[SHAPING] {role} {ip} limits unread ({exc})")
+    print(f"[SHAPING] {role} {ip} before apply: {_format_state(current)}")
+    if current is not None and _state_matches(current, downlink, uplink):
+        print(f"[SHAPING] {role} {ip} already {downlink}/{uplink} Mbps with DDRS on")
+        return
+    shell = shaping_apply_shell(radio_idx, downlink, uplink, detach_apply=detach_apply)
+    print(f"[SHAPING] {role} {ip} direct ucidyn: {shell}")
+    try:
+        run_ssh_command(ip, user, password, shell, timeout_s=180)
+    except Exception as exc:
+        print(f"[SHAPING] {role} {ip} apply SSH ended ({exc}); reading UCI back")
+    _confirm_limits(
+        ip,
+        user,
+        password,
+        radio_idx,
+        downlink,
+        uplink,
+        role=role,
+        timeout_s=20 if not detach_apply else 60,
     )
-    return ready
 
 
 def _apply_limits(
-    ip: str,
+    bts_ip: str,
+    cpe_hosts: list[str],
     user: str,
     password: str,
     radio_idx: int,
     downlink: int,
     uplink: int,
 ) -> None:
-    if _limits_already_set(ip, user, password, radio_idx, downlink, uplink):
-        print(
-            f"[SHAPING] {downlink}/{uplink} Mbps "
-            f"({mbps_to_kbps(downlink)}/{mbps_to_kbps(uplink)} kbps) and DDRS already set — "
-            "leaving the radio alone"
+    """Set dllmt/ullmt with ucidyn on each radio, then refuse traffic until UCI matches."""
+    _apply_on_radio(
+        bts_ip,
+        user,
+        password,
+        radio_idx,
+        downlink,
+        uplink,
+        role="BTS",
+        detach_apply=False,
+    )
+    for host in cpe_hosts:
+        _apply_on_radio(
+            host,
+            user,
+            password,
+            radio_idx,
+            downlink,
+            uplink,
+            role="CPE",
+            detach_apply=True,
         )
-        return
-    inner = " && ".join(shaping_ucidyn_commands(radio_idx, downlink, uplink))
-    print(f"[SHAPING] {inner}")
-    run_ssh_command(
-        ip,
-        user,
-        password,
-        RootCommands.remote_exec_command(1, inner),
-        timeout_s=90,
-    )
-    run_ssh_command(
-        ip,
-        user,
-        password,
-        RootCommands.remote_apply_all_su(),
-        timeout_s=180,
-    )
-    print(
-        f"[SHAPING] Applied {downlink}/{uplink} Mbps as "
-        f"{mbps_to_kbps(downlink)}/{mbps_to_kbps(uplink)} kbps with DDRS enabled"
-    )
 
 
 _FW_RE = re.compile(r"(\d+\.\d+\.\d+(?:\.\d+)?)")
@@ -255,7 +329,9 @@ def run(args: argparse.Namespace) -> int:
                 "detail": "",
             }
             try:
-                _apply_limits(bts_ip, user, password, radio_idx, downlink, uplink)
+                _apply_limits(
+                    bts_ip, cpe_hosts, user, password, radio_idx, downlink, uplink
+                )
                 wait_for_su_links(
                     cpe_hosts=cpe_hosts,
                     profile_tb=testbed,
