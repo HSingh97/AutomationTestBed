@@ -1,5 +1,6 @@
 from traffic.shaping_limits import (
     judge_rate,
+    mbps_to_kbps,
     offer_mbps,
     parse_limits,
     shaping_ucidyn_commands,
@@ -34,12 +35,13 @@ def test_offer_is_four_times_the_cap_and_at_least_40():
     assert offer_mbps(5) == 40
 
 
-def test_shaping_commands_set_both_limits_and_ddrs():
+def test_shaping_commands_store_limits_in_kbps():
+    assert mbps_to_kbps(100) == 100000
     commands = shaping_ucidyn_commands(1, 10, 20)
     assert commands == [
         "ucidyn set advwireless.ath1.shaping 1",
-        "ucidyn set advwireless.ath1.dllmt 10",
-        "ucidyn set advwireless.ath1.ullmt 20",
+        "ucidyn set advwireless.ath1.dllmt 10000",
+        "ucidyn set advwireless.ath1.ullmt 20000",
         "ucidyn set txparam.ath1.ddrsstatus 1",
     ]
 

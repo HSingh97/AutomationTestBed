@@ -41,13 +41,18 @@ def offer_token(limit_mbps: int) -> str:
     return f"{offer_mbps(limit_mbps)}M"
 
 
+def mbps_to_kbps(mbps: int) -> int:
+    """advwireless.athN.dllmt and ullmt are kilobits per second. 100 Mbps is 100000."""
+    return int(mbps) * 1000
+
+
 def shaping_ucidyn_commands(radio_idx: int, downlink_mbps: int, uplink_mbps: int) -> list[str]:
-    """Enable shaping, set both limits, and leave DDRS on. Broadcast to BTS and SUs."""
+    """Enable shaping, set both limits in kbps, and leave DDRS on. Broadcast to BTS and SUs."""
     idx = int(radio_idx)
     return [
         f"ucidyn set advwireless.ath{idx}.shaping 1",
-        f"ucidyn set advwireless.ath{idx}.dllmt {int(downlink_mbps)}",
-        f"ucidyn set advwireless.ath{idx}.ullmt {int(uplink_mbps)}",
+        f"ucidyn set advwireless.ath{idx}.dllmt {mbps_to_kbps(downlink_mbps)}",
+        f"ucidyn set advwireless.ath{idx}.ullmt {mbps_to_kbps(uplink_mbps)}",
         f"ucidyn set txparam.ath{idx}.ddrsstatus 1",
     ]
 

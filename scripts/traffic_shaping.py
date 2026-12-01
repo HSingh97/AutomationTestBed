@@ -22,6 +22,7 @@ from pages.commands import RootCommands
 from traffic.dut_radio_config import configure_bandwidth_profile, run_ssh_command
 from traffic.shaping_limits import (
     judge_rate,
+    mbps_to_kbps,
     offer_token,
     parse_limits,
     shaping_ucidyn_commands,
@@ -75,10 +76,13 @@ def _limits_already_set(
     except Exception as exc:
         print(f"[SHAPING] Could not read current limits ({exc})")
         return False
-    ready = uci_is_on(shaping) and dllmt == downlink and ullmt == uplink and uci_is_on(ddrs)
+    expect_dl = mbps_to_kbps(downlink)
+    expect_ul = mbps_to_kbps(uplink)
+    ready = uci_is_on(shaping) and dllmt == expect_dl and ullmt == expect_ul and uci_is_on(ddrs)
     print(
         f"[SHAPING] BTS shaping={shaping.strip() or 'unset'} "
-        f"dllmt={dllmt} ullmt={ullmt} ddrs={ddrs.strip() or 'unset'}"
+        f"dllmt={dllmt} kbps ullmt={ullmt} kbps ddrs={ddrs.strip() or 'unset'} "
+        f"(target {expect_dl}/{expect_ul} kbps)"
     )
     return ready
 
@@ -92,7 +96,11 @@ def _apply_limits(
     uplink: int,
 ) -> None:
     if _limits_already_set(ip, user, password, radio_idx, downlink, uplink):
-        print(f"[SHAPING] {downlink}/{uplink} Mbps and DDRS already set — leaving the radio alone")
+        print(
+            f"[SHAPING] {downlink}/{uplink} Mbps "
+            f"({mbps_to_kbps(downlink)}/{mbps_to_kbps(uplink)} kbps) and DDRS already set — "
+            "leaving the radio alone"
+        )
         return
     inner = " && ".join(shaping_ucidyn_commands(radio_idx, downlink, uplink))
     print(f"[SHAPING] {inner}")
@@ -110,7 +118,10 @@ def _apply_limits(
         RootCommands.remote_apply_all_su(),
         timeout_s=180,
     )
-    print(f"[SHAPING] Applied {downlink}/{uplink} Mbps with DDRS enabled")
+    print(
+        f"[SHAPING] Applied {downlink}/{uplink} Mbps as "
+        f"{mbps_to_kbps(downlink)}/{mbps_to_kbps(uplink)} kbps with DDRS enabled"
+    )
 
 
 def _mbps(section: dict | None, key: str) -> float:
