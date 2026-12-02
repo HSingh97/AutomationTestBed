@@ -493,7 +493,10 @@ def _run_hold_case(ctx: dict, case, row: dict, each: int) -> None:
         case, ctx["bts_ip"], ctx["cpe_ip"], ctx["user"], ctx["password"], ctx["radio_idx"],
         case.dllmt, case.ullmt, True,
     )
-    result = _run_traffic(ctx, each, row["offer_dl"], row["offer_ul"], case.direction)
+    result = _run_traffic(
+        ctx, each, row["offer_dl"], row["offer_ul"], case.direction,
+        packet_size=str(ctx["args"].packet_size),
+    )
     measured_dl, measured_ul = _store_measurement(row, result)
     passed, detail = _judge_caps(case, case.dllmt, case.ullmt, measured_dl, measured_ul, True)
     row["result"] = "PASS" if passed else "FAIL"
@@ -506,14 +509,20 @@ def _run_release_case(ctx: dict, case, row: dict, each: int) -> None:
         case, ctx["bts_ip"], ctx["cpe_ip"], ctx["user"], ctx["password"], ctx["radio_idx"],
         case.dllmt, case.ullmt, True,
     )
-    limited = _run_traffic(ctx, each, row["offer_dl"], row["offer_ul"], case.direction)
+    limited = _run_traffic(
+        ctx, each, row["offer_dl"], row["offer_ul"], case.direction,
+        packet_size=str(ctx["args"].packet_size),
+    )
     limited_dl, limited_ul = _store_measurement(row, limited)
     on_ok, on_detail = _judge_caps(case, case.dllmt, case.ullmt, limited_dl, limited_ul, True)
     _configure_case_radios(
         case, ctx["bts_ip"], ctx["cpe_ip"], ctx["user"], ctx["password"], ctx["radio_idx"],
         case.dllmt, case.ullmt, False,
     )
-    released = _run_traffic(ctx, each, row["offer_dl"], row["offer_ul"], case.direction)
+    released = _run_traffic(
+        ctx, each, row["offer_dl"], row["offer_ul"], case.direction,
+        packet_size=str(ctx["args"].packet_size),
+    )
     released_dl = _mbps(released.get("downlink"), "rx_mbps")
     released_ul = _mbps(released.get("uplink"), "rx_mbps")
     off_ok, off_detail = _judge_caps(case, case.dllmt, case.ullmt, released_dl, released_ul, False)
@@ -528,7 +537,10 @@ def _run_idle_case(ctx: dict, case, row: dict, each: int) -> None:
             case, ctx["bts_ip"], ctx["cpe_ip"], ctx["user"], ctx["password"], ctx["radio_idx"],
             downlink, uplink, enabled,
         )
-    result = _run_traffic(ctx, each, row["offer_dl"], row["offer_ul"], case.direction)
+    result = _run_traffic(
+        ctx, each, row["offer_dl"], row["offer_ul"], case.direction,
+        packet_size=str(ctx["args"].packet_size),
+    )
     measured_dl, measured_ul = _store_measurement(row, result)
     passed, detail = _judge_caps(case, case.phases[-1][0], case.phases[-1][1], measured_dl, measured_ul, True)
     row["result"] = "PASS" if passed else "FAIL"
@@ -568,6 +580,7 @@ def _run_live_case(ctx: dict, case, row: dict, each: int) -> None:
         row["offer_ul"],
         case.direction,
         on_elapsed=_Switcher(),
+        packet_size=str(ctx["args"].packet_size),
     )
     _store_measurement(row, result)
     means = phase_means(row["samples"], phase_s, len(case.phases))
@@ -606,7 +619,10 @@ def _run_reboot_case(ctx: dict, case, row: dict, each: int) -> None:
             ctx["cpe_ip"], ctx["user"], ctx["password"], ctx["radio_idx"],
             case.dllmt, case.ullmt, role="CPE", timeout_s=60,
         )
-    result = _run_traffic(ctx, each, row["offer_dl"], row["offer_ul"], case.direction)
+    result = _run_traffic(
+        ctx, each, row["offer_dl"], row["offer_ul"], case.direction,
+        packet_size=str(ctx["args"].packet_size),
+    )
     measured_dl, measured_ul = _store_measurement(row, result)
     passed, detail = _judge_caps(case, case.dllmt, case.ullmt, measured_dl, measured_ul, True)
     row["result"] = "PASS" if passed else "FAIL"

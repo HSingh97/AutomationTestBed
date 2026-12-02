@@ -1,9 +1,8 @@
 #!/usr/bin/env bash
 # Trigger Jenkins: Automation Framework / Traffic Shaping
 #
-# Examples:
-#   ./jenkins/trigger-traffic-shaping.sh --bandwidth HT20 --limits 10/10 --time 20
-#   ./jenkins/trigger-traffic-shaping.sh --wait
+# The job runs the shaping plan. The form only asks for stability duration,
+# BTS IP, CPE IP, packet size, and the TRex server.
 #
 # Auth: JENKINS_USER + ~/.jenkins-api-token (token is never placed in the URL)
 
@@ -13,13 +12,8 @@ JENKINS_URL="${JENKINS_URL:-http://127.0.0.1:8081}"
 JENKINS_USER="${JENKINS_USER:-harman}"
 JOB_PATH="job/Automation%20Framework/job/Traffic%20Shaping"
 
-CASES="${CASES:-}"
-BANDWIDTH="${BANDWIDTH:-HT20}"
-LIMITS="${LIMITS:-10/10}"
-DURATION="${DURATION:-30}"
 STABILITY="${STABILITY:-120}"
 PACKET_SIZE="${PACKET_SIZE:-1500}"
-SU_COUNT="${SU_COUNT:-1}"
 TREX_SERVER="${TREX_SERVER:-192.168.1.2}"
 BTS_IP="${BTS_IP:-192.168.3.20}"
 CPE_IP="${CPE_IP:-192.168.3.21}"
@@ -31,31 +25,21 @@ usage() {
 Usage: trigger-traffic-shaping.sh [OPTIONS]
 
 Options:
-  --cases LIST        TS_05,TS_11 or lab or all (runs the plan instead of a custom sweep)
-  --bandwidth LIST    HT20,HT40+,HT80 (default: HT20)
-  --limits LIST       10/10,20/20,... or all (default: 10/10)
-  --time SECONDS      Per-limit duration (default: 30)
-  --stability-time SECONDS  TS_44 to TS_49 duration (default: 120)
-  --packet-size N     Frame size bytes (default: 1500)
-  --su-count N        Number of SUs (default: 1)
-  --trex-server IP    TRex server (default: 192.168.1.2)
-  --bts-ip IP         BTS (default: 192.168.3.20)
-  --cpe-ip IP         CPE (default: 192.168.3.21)
-  --wait              Poll until the build completes
-  -h, --help          Show help
+  --stability-time SECONDS  Stability cases, used as given (default: 120)
+  --packet-size N           Frame size bytes (default: 1500)
+  --trex-server IP          TRex server (default: 192.168.1.2)
+  --bts-ip IP               BTS (default: 192.168.3.20)
+  --cpe-ip IP               CPE (default: 192.168.3.21)
+  --wait                    Poll until the build completes
+  -h, --help                Show help
 EOF
 }
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --stand) echo "This job runs only on qa-lab-01" >&2; exit 1 ;;
-    --cases) CASES="$2"; shift 2 ;;
-    --bandwidth) BANDWIDTH="$2"; shift 2 ;;
-    --limits) LIMITS="$2"; shift 2 ;;
-    --time) DURATION="$2"; shift 2 ;;
     --stability-time) STABILITY="$2"; shift 2 ;;
     --packet-size) PACKET_SIZE="$2"; shift 2 ;;
-    --su-count) SU_COUNT="$2"; shift 2 ;;
     --trex-server|--trex-ip) TREX_SERVER="$2"; shift 2 ;;
     --bts-ip) BTS_IP="$2"; shift 2 ;;
     --cpe-ip) CPE_IP="$2"; shift 2 ;;
@@ -76,75 +60,30 @@ if [[ -z "${JENKINS_TOKEN:-}" ]]; then
   fi
 fi
 
-bw_key="$(printf '%s' "${BANDWIDTH}" | tr '[:lower:]' '[:upper:]' | tr -d ' ')"
-if [[ -z "${bw_key}" || "${bw_key}" == "ALL" ]]; then
-  bw_key="HT20,HT40+,HT80"
+if [[ ! "${STABILITY}" =~ ^[1-9][0-9]*$ ]]; then
+  echo "Stability time must be a whole number, 1 or more." >&2
+  exit 1
 fi
-BANDWIDTH=""
-IFS=',' read -ra bw_items <<<"${bw_key}"
-for item in "${bw_items[@]}"; do
-  case "${item}" in
-    HT20|HT80|HT160) norm="${item}" ;;
-    HT40|HT40+) norm="HT40+" ;;
-    *) echo "Unknown bandwidth: ${item}" >&2; exit 1 ;;
-  esac
-  BANDWIDTH="${BANDWIDTH:+${BANDWIDTH},}${norm}"
-done
-
-limit_key="$(printf '%s' "${LIMITS}" | tr -d ' ')"
-if [[ -z "${limit_key}" || "${limit_key,,}" == "all" ]]; then
-  LIMITS=""
-  for n in 10 20 30 40 50 60 70 80 90 100; do
-    LIMITS="${LIMITS:+${LIMITS},}${n}/${n}"
-  done
-else
-  LIMITS=""
-  IFS=',' read -ra limit_items <<<"${limit_key}"
-  for item in "${limit_items[@]}"; do
-    if [[ ! "${item}" =~ ^([1-9][0-9]*)/([1-9][0-9]*)$ ]]; then
-      echo "Unknown limit: ${item} (use 10/10)" >&2
-      exit 1
-    fi
-    LIMITS="${LIMITS:+${LIMITS},}${item}"
-  done
+if [[ ! "${PACKET_SIZE}" =~ ^[1-9][0-9]*$ ]]; then
+  echo "Packet size must be a whole number, 1 or more." >&2
+  exit 1
 fi
 
 CRUMB_JSON="$(curl -fsS -u "${JENKINS_USER}:${JENKINS_TOKEN}" "${JENKINS_URL}/crumbIssuer/api/json")"
 CRUMB="$(python3 -c "import json,sys; print(json.load(sys.stdin).get('crumb',''))" <<<"$CRUMB_JSON")"
 CRUMB_FIELD="$(python3 -c "import json,sys; print(json.load(sys.stdin).get('crumbRequestField','Jenkins-Crumb'))" <<<"$CRUMB_JSON")"
 
-POST_DATA=(
-  --data-urlencode "CASES=${CASES}"
-  --data-urlencode "BANDWIDTH=${BANDWIDTH}"
-  --data-urlencode "LIMITS=${LIMITS}"
-  --data-urlencode "BTS IP=${BTS_IP}"
-  --data-urlencode "CPE IP=${CPE_IP}"
-  --data-urlencode "Packet size=${PACKET_SIZE}"
-  --data-urlencode "Seconds each=${DURATION}"
-  --data-urlencode "Stability seconds=${STABILITY}"
-  --data-urlencode "SU count=${SU_COUNT}"
-  --data-urlencode "TRex server IP=${TREX_SERVER}"
-)
-
-if [[ -n "${CASES}" ]]; then
-  CASES="$(python3 - <<PY
-from traffic.shaping_cases import resolve_cases
-print(",".join(case.case_id for case in resolve_cases("${CASES}")))
-PY
-)"
-fi
-
 echo "[jenkins] Triggering Traffic Shaping on qa-lab-01"
-if [[ -n "${CASES}" ]]; then
-  echo "[jenkins] Cases ${CASES}  ${DURATION}s"
-else
-  echo "[jenkins] Bandwidth ${BANDWIDTH}  Limits ${LIMITS}  ${DURATION}s"
-fi
+echo "[jenkins] BTS ${BTS_IP}  CPE ${CPE_IP}  packet ${PACKET_SIZE}  stability ${STABILITY}s  TRex ${TREX_SERVER}"
 HTTP="$(curl -s -D /tmp/trigger-shaping.hdr -o /tmp/trigger-shaping.out -w "%{http_code}" \
   -u "${JENKINS_USER}:${JENKINS_TOKEN}" -X POST \
   -H "${CRUMB_FIELD}: ${CRUMB}" \
   "${JENKINS_URL}/${JOB_PATH}/buildWithParameters" \
-  "${POST_DATA[@]}")"
+  --data-urlencode "Stability seconds=${STABILITY}" \
+  --data-urlencode "BTS IP=${BTS_IP}" \
+  --data-urlencode "CPE IP=${CPE_IP}" \
+  --data-urlencode "Packet size=${PACKET_SIZE}" \
+  --data-urlencode "TRex server IP=${TREX_SERVER}")"
 
 if [[ "$HTTP" != "201" && "$HTTP" != "200" && "$HTTP" != "302" ]]; then
   echo "Trigger failed (HTTP ${HTTP})" >&2
