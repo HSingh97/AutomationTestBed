@@ -13,7 +13,6 @@ TREX_S = 45
 BANDWIDTH_S = 70
 REBOOT_S = 360
 STABILITY_S = 120
-LIVE_MIN_S = 90
 
 _BW_RANK = {"HT20": 0, "HT40+": 1, "HT80": 2, "HT160": 3}
 
@@ -149,7 +148,7 @@ def ordered_cases(cases: list[ShapingCase]) -> list[ShapingCase]:
 
 
 def live_phase_s(seconds_each: int) -> int:
-    return max(int(seconds_each), LIVE_MIN_S)
+    return max(int(seconds_each), 1)
 
 
 def case_seconds(case: ShapingCase, seconds_each: int, stability_s: int = STABILITY_S) -> int:

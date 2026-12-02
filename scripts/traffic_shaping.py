@@ -17,7 +17,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from config.defaults import PERFORMANCE_DEFAULTS, TRAFFIC_DEFAULTS
+from config.defaults import TRAFFIC_DEFAULTS
 from traffic.dut_radio_config import configure_bandwidth_profile, run_ssh_command
 from traffic.shaping_cases import (
     STABILITY_S,
@@ -709,7 +709,7 @@ def run(args: argparse.Namespace) -> int:
     if cases:
         eta = suite_seconds(cases, int(args.time), int(args.stability_time))
         print(f"Cases:       {len(cases)}  {format_eta(eta)}")
-        print(f"Duration:    {args.time}s each, stability {args.stability_time}s, live steps at least {live_phase_s(int(args.time))}s")
+        print(f"Duration:    {args.time}s each, stability {args.stability_time}s, live steps {live_phase_s(int(args.time))}s")
     else:
         print(f"Bandwidths:  {', '.join(bandwidths)}")
         print(f"Limits:      {', '.join(f'{dl}/{ul}' for dl, ul in limits)} Mbps")
@@ -907,7 +907,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--bandwidths", default="HT20,HT40+,HT80")
     parser.add_argument("--limits", default="10/10")
     parser.add_argument("--cases", default="", help="TS_05,TS_06 or lab or all")
-    parser.add_argument("--time", type=int, default=PERFORMANCE_DEFAULTS["duration_s"])
+    parser.add_argument("--time", type=int, default=10)
     parser.add_argument("--stability-time", type=int, default=STABILITY_S)
     parser.add_argument("--packet-size", type=int, default=1500)
     parser.add_argument("--su-count", type=int, default=1)

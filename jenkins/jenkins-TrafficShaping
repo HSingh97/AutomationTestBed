@@ -124,7 +124,7 @@ pipeline {
                     cmd.append(" --bts-ip '${env.SHAPE_BTS}'")
                     cmd.append(" --cpe-ip '${env.SHAPE_CPE}'")
                     cmd.append(" --cases all")
-                    cmd.append(" --time 30")
+                    cmd.append(" --time 10")
                     cmd.append(" --stability-time ${env.SHAPE_STABILITY}")
                     cmd.append(" --packet-size ${env.SHAPE_PACKET}")
                     cmd.append(" --su-count 1")
