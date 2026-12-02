@@ -1,4 +1,13 @@
-from traffic.shaping_cases import CASES, SKIPPED, phase_means, resolve_cases, suite_seconds
+from traffic.shaping_cases import (
+    CASES,
+    REBOOT_BOOT_S,
+    REBOOT_LINK_S,
+    SKIPPED,
+    ordered_cases,
+    phase_means,
+    resolve_cases,
+    suite_seconds,
+)
 from traffic.shaping_report import live_series
 from traffic.shaping_limits import (
     judge_limit,
@@ -97,6 +106,17 @@ def test_sheet_cases_are_implemented_or_explicitly_skipped():
     assert implemented.isdisjoint(SKIPPED)
     expected = {f"TS_{index:02d}" for index in range(1, 50)}
     assert implemented | set(SKIPPED) == expected
+
+
+def test_reboot_cases_run_after_every_bandwidth():
+    order = ordered_cases(resolve_cases("all"))
+    ids = [case.case_id for case in order]
+    assert ids[-1] == "TS_42"
+    assert all(case.mode != "reboot" for case in order[:-1])
+    assert ids.index("TS_07") < ids.index("TS_08")
+    assert ids.index("TS_49") < ids.index("TS_42")
+    assert REBOOT_BOOT_S >= 300
+    assert REBOOT_LINK_S >= 300
 
 
 def test_default_suite_excludes_the_hour_run():

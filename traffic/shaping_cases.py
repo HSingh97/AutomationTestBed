@@ -11,7 +11,9 @@ from dataclasses import dataclass
 APPLY_S = 45
 TREX_S = 45
 BANDWIDTH_S = 70
-REBOOT_S = 360
+REBOOT_BOOT_S = 300
+REBOOT_LINK_S = 300
+REBOOT_S = (REBOOT_BOOT_S * 2) + REBOOT_LINK_S
 STABILITY_S = 120
 
 _BW_RANK = {"HT20": 0, "HT40+": 1, "HT80": 2, "HT160": 3}
@@ -142,8 +144,15 @@ def resolve_cases(raw: str) -> list[ShapingCase]:
 
 
 def ordered_cases(cases: list[ShapingCase]) -> list[ShapingCase]:
+    """HT20, then wider channels. Reboot cases run after every other case."""
     indexed = list(enumerate(cases))
-    indexed.sort(key=lambda item: (_BW_RANK.get(item[1].bandwidth, 9), item[0]))
+    indexed.sort(
+        key=lambda item: (
+            1 if item[1].mode == "reboot" else 0,
+            _BW_RANK.get(item[1].bandwidth, 9),
+            item[0],
+        )
+    )
     return [case for _, case in indexed]
 
 

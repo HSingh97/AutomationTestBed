@@ -18,8 +18,10 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from config.defaults import TRAFFIC_DEFAULTS
-from traffic.dut_radio_config import configure_bandwidth_profile, run_ssh_command
+from traffic.dut_radio_config import configure_bandwidth_profile, run_ssh_command, wait_for_dfs_cac
 from traffic.shaping_cases import (
+    REBOOT_BOOT_S,
+    REBOOT_LINK_S,
     STABILITY_S,
     format_eta,
     live_phase_s,
@@ -317,22 +319,49 @@ def _judge_caps(case, downlink: int, uplink: int, measured_dl: float, measured_u
 
 
 def _reboot_radio(ip: str, user: str, password: str, role: str) -> None:
-    print(f"[SHAPING] {role} {ip} reboot")
+    print(f"[SHAPING] {role} {ip} reboot — waiting up to {REBOOT_BOOT_S}s for it to boot")
     try:
         run_ssh_command(ip, user, password, "reboot >/dev/null 2>&1 &", timeout_s=20)
     except Exception as exc:
         print(f"[SHAPING] {role} {ip} reboot SSH ended ({exc})")
     time.sleep(15)
-    deadline = time.monotonic() + 240
+    deadline = time.monotonic() + REBOOT_BOOT_S
     while time.monotonic() < deadline:
         try:
             run_ssh_command(ip, user, password, "echo up", timeout_s=15)
             print(f"[SHAPING] {role} {ip} is back")
             return
         except Exception as exc:
-            print(f"[SHAPING] {role} {ip} still down ({exc})")
+            print(f"[SHAPING] {role} {ip} still booting ({exc})")
             time.sleep(10)
-    raise RuntimeError(f"{role} {ip} did not return after reboot")
+    raise RuntimeError(f"{role} {ip} did not boot within {REBOOT_BOOT_S}s after reboot")
+
+
+def _wait_for_link_after_reboot(ctx: dict) -> None:
+    """Boot is not the link. CAC runs next, then the station associates."""
+    wait_for_dfs_cac(ctx["bts_ip"], ctx["user"], ctx["password"], ctx["radio_idx"])
+    print(
+        f"[SHAPING] Waiting up to {REBOOT_LINK_S}s for the link after reboot "
+        "(CAC and link formation)"
+    )
+    result = wait_for_su_links(
+        cpe_hosts=ctx["cpe_hosts"],
+        profile_tb=ctx["testbed"],
+        bts_ip=ctx["bts_ip"],
+        bts_user=ctx["user"],
+        bts_password=ctx["password"],
+        dut=ctx["dut"],
+        timeout_s=REBOOT_LINK_S,
+        min_responding=1,
+        phase="after reboot",
+        strict=True,
+        radio_idx=ctx["radio_idx"],
+    )
+    if not result.get("ok"):
+        raise RuntimeError(
+            f"Link did not form within {REBOOT_LINK_S}s after reboot "
+            "(boot, CAC, and link formation)"
+        )
 
 
 def _case_row(case, downlink: int, uplink: int, offer_dl: str, offer_ul: str) -> dict:
@@ -623,6 +652,7 @@ def _run_reboot_case(ctx: dict, case, row: dict, each: int) -> None:
     if ctx["cpe_ip"]:
         _reboot_radio(ctx["cpe_ip"], ctx["user"], ctx["password"], "CPE")
     _reboot_radio(ctx["bts_ip"], ctx["user"], ctx["password"], "BTS")
+    _wait_for_link_after_reboot(ctx)
     _confirm_limits(
         ctx["bts_ip"], ctx["user"], ctx["password"], ctx["radio_idx"],
         case.dllmt, case.ullmt, role="BTS", timeout_s=30,
