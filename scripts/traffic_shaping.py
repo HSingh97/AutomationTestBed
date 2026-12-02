@@ -374,7 +374,16 @@ def _mbps(section: dict | None, key: str) -> float:
         return 0.0
 
 
-def _run_traffic(ctx: dict, duration_s: int, offer_dl: str, offer_ul: str, direction: str, on_elapsed=None):
+def _run_traffic(
+    ctx: dict,
+    duration_s: int,
+    offer_dl: str,
+    offer_ul: str,
+    direction: str,
+    on_elapsed=None,
+    packet_size: str = "1500",
+    protocol: str = "udp",
+):
     wait_for_su_links(
         cpe_hosts=ctx["cpe_hosts"],
         profile_tb=ctx["testbed"],
@@ -402,9 +411,9 @@ def _run_traffic(ctx: dict, duration_s: int, offer_dl: str, offer_ul: str, direc
         trex_su_count=int(ctx["args"].su_count),
         trex_dl_bw=offer_dl,
         trex_ul_bw=offer_ul,
-        trex_packet_size=int(ctx["args"].packet_size),
+        trex_packet_size=packet_size if str(packet_size).lower() == "imix" else int(packet_size),
         trex_direction=direction,
-        trex_protocol="udp",
+        trex_protocol=protocol,
         trex_svlan=ctx["svlan"],
         trex_cvlan=ctx["cvlan"],
         trex_qinq_enabled=ctx["qinq"],
@@ -610,7 +619,10 @@ def _run_stability_case(ctx: dict, case, row: dict) -> None:
         case, ctx["bts_ip"], ctx["cpe_ip"], ctx["user"], ctx["password"], ctx["radio_idx"],
         case.dllmt, case.ullmt, True,
     )
-    result = _run_traffic(ctx, STABILITY_S, row["offer_dl"], row["offer_ul"], case.direction)
+    result = _run_traffic(
+        ctx, STABILITY_S, row["offer_dl"], row["offer_ul"], case.direction,
+        packet_size=case.packet_size, protocol=case.protocol,
+    )
     measured_dl, measured_ul = _store_measurement(row, result)
     windows = window_means(row["samples"], 60)
     details = []

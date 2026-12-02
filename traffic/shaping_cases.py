@@ -1,7 +1,7 @@
 """Lab traffic-shaping cases taken from the bandwidth-profile sheet.
 
-Distance rows are not separate cases: qa-lab-01 has one link. 5 MHz, 10 MHz,
-a per-direction enable switch, and invalid-value rules are not in this catalog.
+Distance rows are not separate cases: qa-lab-01 has one link. A per-direction
+enable switch and invalid-value rules are not in this catalog.
 """
 
 from __future__ import annotations
@@ -31,6 +31,8 @@ class ShapingCase:
     mode: str = "hold"
     phases: tuple[tuple[int, int, bool], ...] = ()
     default_on: bool = True
+    protocol: str = "udp"
+    packet_size: str = "1500"
 
     @property
     def label(self) -> str:
@@ -50,9 +52,12 @@ def _case(
     mode: str = "hold",
     phases: tuple[tuple[int, int, bool], ...] = (),
     default_on: bool = True,
+    protocol: str = "udp",
+    packet_size: str = "1500",
 ) -> ShapingCase:
     return ShapingCase(
-        case_id, title, group, bandwidth, dllmt, ullmt, direction, target, mode, phases, default_on
+        case_id, title, group, bandwidth, dllmt, ullmt, direction, target,
+        mode, phases, default_on, protocol, packet_size,
     )
 
 
@@ -60,9 +65,14 @@ _PROFILE = "Bandwidth Profile Validation"
 _ENABLE = "Enable/Disable Functionality"
 _LIVE = "Bandwidth change on running link"
 _NEGATIVE = "Negative Tests"
+_STABILITY = "Stability"
 
 # Phases are (downlink Mbps, uplink Mbps, shaping enabled).
 CASES: tuple[ShapingCase, ...] = (
+    _case("TS_01", "DL 4 Mbps", _PROFILE, "HT20", 4, 4, "downlink", "bts"),
+    _case("TS_02", "UL 4 Mbps", _PROFILE, "HT20", 4, 4, "uplink", "bts"),
+    _case("TS_03", "DL 10 Mbps", _PROFILE, "HT20", 10, 10, "downlink", "bts"),
+    _case("TS_04", "UL 10 Mbps", _PROFILE, "HT20", 10, 10, "uplink", "bts"),
     _case("TS_05", "DL 15 Mbps", _PROFILE, "HT20", 15, 15, "downlink", "bts"),
     _case("TS_06", "UL 15 Mbps", _PROFILE, "HT20", 15, 15, "uplink", "bts"),
     _case("TS_07", "DL 20 Mbps", _PROFILE, "HT20", 20, 20, "downlink", "bts"),
@@ -98,14 +108,15 @@ CASES: tuple[ShapingCase, ...] = (
     _case("TS_40", "Disable and enable live", _LIVE, "HT20", 50, 25, "bidi", "both", "live", ((50, 25, True), (50, 25, False), (50, 25, True))),
     _case("TS_42", "Persist after reboot", _NEGATIVE, "HT20", 50, 50, "bidi", "both", "reboot"),
     _case("TS_43", "Recover after cap change", _LIVE, "HT20", 50, 50, "bidi", "both", "live", ((50, 50, True), (30, 30, True))),
-    _case("TS_44", "1 hour 100/50", _NEGATIVE, "HT40+", 100, 50, "bidi", "both", "stability", default_on=False),
+    _case("TS_44", "iMix TCP 100", _STABILITY, "HT40+", 100, 100, "bidi", "both", "stability", default_on=False, protocol="tcp", packet_size="imix"),
+    _case("TS_45", "TCP 1500 100", _STABILITY, "HT40+", 100, 100, "bidi", "both", "stability", default_on=False, protocol="tcp", packet_size="1500"),
+    _case("TS_46", "TCP 9000 100", _STABILITY, "HT40+", 100, 100, "bidi", "both", "stability", default_on=False, protocol="tcp", packet_size="9000"),
+    _case("TS_47", "iMix UDP 100", _STABILITY, "HT40+", 100, 100, "bidi", "both", "stability", default_on=False, protocol="udp", packet_size="imix"),
+    _case("TS_48", "UDP 1500 100", _STABILITY, "HT40+", 100, 100, "bidi", "both", "stability", default_on=False, protocol="udp", packet_size="1500"),
+    _case("TS_49", "UDP 9000 100", _STABILITY, "HT40+", 100, 100, "bidi", "both", "stability", default_on=False, protocol="udp", packet_size="9000"),
 )
 
 SKIPPED: dict[str, str] = {
-    "TS_01": "5 MHz is not a supported channel width",
-    "TS_02": "5 MHz is not a supported channel width",
-    "TS_03": "10 MHz is not a supported channel width",
-    "TS_04": "10 MHz is not a supported channel width",
     "TS_18": "Same 50 Mbps lab link as TS_17; 3–7 km cannot be set",
     "TS_20": "Same 100 Mbps lab link as TS_19; 3–7 km cannot be set",
     "TS_30": "Shaping is one switch, not a separate downlink and uplink enable",
