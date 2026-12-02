@@ -94,6 +94,17 @@ def uci_is_on(raw: str) -> bool:
     return False
 
 
+def shaping_disable_shell(radio_idx: int, *, detach_apply: bool = False) -> str:
+    """Turn advwireless.athN.shaping off with a direct ucidyn apply."""
+    command = f"ucidyn set advwireless.ath{int(radio_idx)}.shaping 0"
+    if detach_apply:
+        return (
+            f"{command} && (trap '' HUP; ucidyn apply >/tmp/ucidyn-shaping.log 2>&1 </dev/null &)"
+            " && echo SHAPING_APPLY_STARTED"
+        )
+    return f"{command} && ucidyn apply"
+
+
 def judge_rate(
     limit_mbps: float,
     measured_mbps: float,
@@ -109,3 +120,32 @@ def judge_rate(
     if measured_mbps > high:
         return False, f"{measured_mbps:.1f} Mbps is above {high:.1f}"
     return True, f"{measured_mbps:.1f} Mbps"
+
+
+def judge_limit(
+    limit_mbps: float,
+    measured_mbps: float,
+    *,
+    low_ratio: float = 0.6,
+    high_ratio: float = 1.15,
+) -> tuple[bool, str]:
+    """Pass when offered traffic reaches the cap and does not go over it."""
+    return judge_rate(
+        limit_mbps,
+        measured_mbps,
+        low_ratio=low_ratio,
+        high_ratio=high_ratio,
+    )
+
+
+def judge_released(
+    limit_mbps: float,
+    measured_mbps: float,
+    *,
+    ratio: float = 1.15,
+) -> tuple[bool, str]:
+    """Pass when traffic is no longer held by a disabled shaper."""
+    floor = float(limit_mbps) * ratio
+    if measured_mbps <= floor:
+        return False, f"{measured_mbps:.1f} Mbps is still within {floor:.1f} after shaping was disabled"
+    return True, f"{measured_mbps:.1f} Mbps is above the old cap"

@@ -51,6 +51,28 @@ properties([
             description: '',
             filterLength: 1,
             filterable: false,
+            name: 'CASES',
+            randomName: 'shape-case',
+            script: [
+                $class: 'GroovyScript',
+                fallbackScript: [
+                    $class: 'SecureGroovyScript',
+                    sandbox: true,
+                    script: 'return []'
+                ],
+                script: [
+                    $class: 'SecureGroovyScript',
+                    sandbox: true,
+                    script: 'return ["TS_05":"TS_05 DL 15 Mbps HT20:selected","TS_06":"TS_06 UL 15 Mbps HT20:selected","TS_07":"TS_07 DL 20 Mbps HT20:selected","TS_08":"TS_08 UL 20 Mbps HT40:selected","TS_09":"TS_09 DL 30 Mbps HT40:selected","TS_10":"TS_10 UL 30 Mbps HT40:selected","TS_11":"TS_11 DL 50 Mbps HT20:selected","TS_12":"TS_12 UL 50 Mbps HT20:selected","TS_13":"TS_13 DL 100 Mbps HT40:selected","TS_14":"TS_14 UL 100 Mbps HT40:selected","TS_15":"TS_15 DL 200 Mbps HT40:selected","TS_16":"TS_16 UL 200 Mbps HT40:selected","TS_17":"TS_17 P2P 50 Mbps HT20:selected","TS_19":"TS_19 P2P 100 Mbps HT40:selected","TS_21":"TS_21 Enable DL 50 HT20:selected","TS_22":"TS_22 Enable UL 25 HT20:selected","TS_23":"TS_23 Enable DL 50 HT20:selected","TS_24":"TS_24 Enable UL 25 HT20:selected","TS_25":"TS_25 Disable DL 50 HT20:selected","TS_26":"TS_26 Disable UL 25 HT20:selected","TS_27":"TS_27 Disable DL 50 HT20:selected","TS_28":"TS_28 Disable UL 25 HT20:selected","TS_29":"TS_29 Disable both HT20:selected","TS_31":"TS_31 Raise DL 20 to 50 HT20:selected","TS_32":"TS_32 Lower DL 100 to 30 HT20:selected","TS_33":"TS_33 Raise UL 10 to 50 HT20:selected","TS_34":"TS_34 Lower UL 100 to 20 HT20:selected","TS_35":"TS_35 DL 30 to 50 to 100 HT20:selected","TS_36":"TS_36 UL 20 to 50 to 100 HT20:selected","TS_37":"TS_37 DL/UL 50/25 to 100/50 HT20:selected","TS_38":"TS_38 Change while idle HT20:selected","TS_39":"TS_39 20 to 50 to 100 to 30 HT20:selected","TS_40":"TS_40 Disable and enable live HT20:selected","TS_42":"TS_42 Persist after reboot HT20:selected","TS_43":"TS_43 Recover after cap change HT20:selected","TS_44":"TS_44 1 hour 100/50 HT40"]'
+                ]
+            ]
+        ],
+        [
+            $class: 'ChoiceParameter',
+            choiceType: 'PT_CHECKBOX',
+            description: '',
+            filterLength: 1,
+            filterable: false,
             name: 'BANDWIDTH',
             randomName: 'shape-bw',
             script: [
@@ -63,7 +85,7 @@ properties([
                 script: [
                     $class: 'SecureGroovyScript',
                     sandbox: false,
-                    script: 'return ["HT20":"HT20:selected","HT40+":"HT40+:selected","HT80":"HT80:selected"]'
+                    script: 'return ["HT20":"HT20","HT40+":"HT40+","HT80":"HT80"]'
                 ]
             ]
         ],
@@ -85,7 +107,7 @@ properties([
                 script: [
                     $class: 'SecureGroovyScript',
                     sandbox: true,
-                    script: 'return ["10/10":"10/10:selected","20/20":"20/20:selected","30/30":"30/30:selected","40/40":"40/40:selected","50/50":"50/50:selected","60/60":"60/60:selected","70/70":"70/70:selected","80/80":"80/80:selected","90/90":"90/90:selected","100/100":"100/100:selected"]'
+                    script: 'return ["10/10":"10/10","20/20":"20/20","30/30":"30/30","40/40":"40/40","50/50":"50/50","60/60":"60/60","70/70":"70/70","80/80":"80/80","90/90":"90/90","100/100":"100/100"]'
                 ]
             ]
         ],
@@ -144,19 +166,28 @@ properties([
                     $class: 'SecureGroovyScript',
                     sandbox: false,
                     script: '''return """<style>
-#ecp_shape-bw, #ecp_shape-lim {
+#ecp_shape-case, #ecp_shape-bw, #ecp_shape-lim {
   float: none !important;
   overflow: visible !important;
   height: auto !important;
   width: 100% !important;
   max-height: none !important;
 }
+.jenkins-form-item:has(#ecp_shape-case) .active-choice,
+.jenkins-form-item:has(#ecp_shape-case) .setting-main,
 .jenkins-form-item:has(#ecp_shape-bw) .active-choice,
 .jenkins-form-item:has(#ecp_shape-bw) .setting-main,
 .jenkins-form-item:has(#ecp_shape-lim) .active-choice,
 .jenkins-form-item:has(#ecp_shape-lim) .setting-main {
   width: 100% !important;
   align-items: stretch !important;
+}
+#ecp_shape-case > div, #ecp_shape-case > table {
+  display: grid !important;
+  grid-template-columns: repeat(2, minmax(280px, 1fr));
+  column-gap: 18px;
+  row-gap: 6px;
+  width: 100% !important;
 }
 #ecp_shape-bw > div, #ecp_shape-bw > table {
   display: grid !important;
@@ -171,19 +202,48 @@ properties([
   row-gap: 6px;
   width: 100% !important;
 }
-#ecp_shape-bw .tr, #ecp_shape-lim .tr { white-space: nowrap !important; }
+#ecp_shape-case .tr, #ecp_shape-bw .tr, #ecp_shape-lim .tr { white-space: nowrap !important; }
 .jenkins-form-item:has(input[name="name"][value="SHAPE_LAYOUT"]) { display: none !important; }
-#shape-lim-actions { display: flex; gap: 8px; margin: 0 0 10px; }
+#shape-case-actions, #shape-lim-actions { display: flex; gap: 8px; margin: 0 0 10px; }
 #shape-selection-summary { font-size: 15px; line-height: 1.45; padding: 8px 0 4px; }
 </style>
 <script>
 (function () {
+  var PLAN = {"TS_05":["HT20",1,1,0,0,0],"TS_06":["HT20",1,1,0,0,0],"TS_07":["HT20",1,1,0,0,0],"TS_08":["HT40+",1,1,0,0,0],"TS_09":["HT40+",1,1,0,0,0],"TS_10":["HT40+",1,1,0,0,0],"TS_11":["HT20",1,1,0,0,0],"TS_12":["HT20",1,1,0,0,0],"TS_13":["HT40+",1,1,0,0,0],"TS_14":["HT40+",1,1,0,0,0],"TS_15":["HT40+",1,1,0,0,0],"TS_16":["HT40+",1,1,0,0,0],"TS_17":["HT20",1,1,0,0,0],"TS_19":["HT40+",1,1,0,0,0],"TS_21":["HT20",1,1,0,0,0],"TS_22":["HT20",1,1,0,0,0],"TS_23":["HT20",1,1,0,0,0],"TS_24":["HT20",1,1,0,0,0],"TS_25":["HT20",2,2,0,0,0],"TS_26":["HT20",2,2,0,0,0],"TS_27":["HT20",2,2,0,0,0],"TS_28":["HT20",2,2,0,0,0],"TS_29":["HT20",2,2,0,0,0],"TS_31":["HT20",1,1,0,2,0],"TS_32":["HT20",1,1,0,2,0],"TS_33":["HT20",1,1,0,2,0],"TS_34":["HT20",1,1,0,2,0],"TS_35":["HT20",1,1,0,3,0],"TS_36":["HT20",1,1,0,3,0],"TS_37":["HT20",1,1,0,2,0],"TS_38":["HT20",1,2,0,0,0],"TS_39":["HT20",1,1,0,4,0],"TS_40":["HT20",1,1,0,3,0],"TS_42":["HT20",1,1,1,0,0],"TS_43":["HT20",1,1,0,2,0],"TS_44":["HT40+",1,1,0,0,3600]};
   function count(id) {
     var n = 0;
     document.querySelectorAll("#" + id + " input[type=checkbox]").forEach(function (el) {
       if (el.checked) n += 1;
     });
     return n;
+  }
+  function selectedCases() {
+    var ids = [];
+    document.querySelectorAll("#ecp_shape-case input[type=checkbox]").forEach(function (el) {
+      if (!el.checked) return;
+      var label = (el.parentNode && el.parentNode.textContent || "").trim();
+      var match = label.match(/TS_\d+/);
+      var id = (el.value && PLAN[el.value]) ? el.value : (match ? match[0] : "");
+      if (id && PLAN[id]) ids.push(id);
+    });
+    return ids;
+  }
+  function caseSeconds(id, each) {
+    var plan = PLAN[id];
+    var runs = plan[1], applies = plan[2], reboot = plan[3], phases = plan[4], fixed = plan[5];
+    var duration = fixed ? fixed : (phases ? phases * Math.max(each, 90) : runs * each);
+    return applies * 45 + runs * 45 + (reboot ? 360 : 0) + duration;
+  }
+  function caseTotal(ids, each) {
+    var rank = {"HT20": 0, "HT40+": 1, "HT80": 2};
+    var items = ids.map(function (id) { return {id: id, bw: PLAN[id][0]}; });
+    items.sort(function (a, b) { return (rank[a.bw] || 9) - (rank[b.bw] || 9); });
+    var total = 0, previous = "";
+    items.forEach(function (item) {
+      if (item.bw !== previous) { total += 70; previous = item.bw; }
+      total += caseSeconds(item.id, each);
+    });
+    return total;
   }
   function seconds() {
     var hidden = document.querySelector('input[name="name"][value="Seconds each"]');
@@ -199,11 +259,10 @@ properties([
     return "~" + m + "m";
   }
   function sync() {
+    var cases = selectedCases();
     var bw = count("ecp_shape-bw");
     var limits = count("ecp_shape-lim");
-    var runs = bw * limits;
     var each = seconds();
-    var mins = Math.round(runs * (each + 90) / 60);
     var bar = document.getElementById("shape-selection-summary");
     if (!bar) {
       bar = document.createElement("div");
@@ -212,37 +271,49 @@ properties([
       var host = button ? button.parentNode : null;
       if (host && host.parentNode) host.parentNode.insertBefore(bar, host);
     }
-    if (!runs) {
-      bar.innerHTML = '<span style="color:#667">Tick at least one bandwidth and one limit. The total updates here, then press Build.</span>';
+    if (cases.length) {
+      var mins = Math.round(caseTotal(cases, each) / 60);
+      bar.innerHTML = '<strong>' + cases.length + ' cases</strong> &nbsp;&middot;&nbsp; <strong>' + format(mins) + '</strong><div style="color:#5f6b76;margin-top:2px">Plan cases &middot; ' + each + 's traffic &middot; live steps at least 90s &middot; TS_44 is the 1 hour run</div>';
       return;
     }
-    bar.innerHTML = '<strong>' + runs + ' runs</strong> &nbsp;&middot;&nbsp; <strong>' + format(mins) + '</strong><div style="color:#5f6b76;margin-top:2px">' + bw + ' bandwidths &middot; ' + limits + ' limits &middot; ' + each + 's traffic each &middot; DDRS on</div>';
+    var runs = bw * limits;
+    if (!runs) {
+      bar.innerHTML = '<span style="color:#667">Tick plan cases, or a bandwidth and a limit for a custom sweep.</span>';
+      return;
+    }
+    var custom = Math.round(runs * (each + 90) / 60);
+    bar.innerHTML = '<strong>' + runs + ' runs</strong> &nbsp;&middot;&nbsp; <strong>' + format(custom) + '</strong><div style="color:#5f6b76;margin-top:2px">' + bw + ' bandwidths &middot; ' + limits + ' limits &middot; ' + each + 's traffic each &middot; DDRS on</div>';
   }
-  function setLimits(on) {
-    document.querySelectorAll("#ecp_shape-lim input[type=checkbox]").forEach(function (el) {
+  function setChecked(id, on) {
+    document.querySelectorAll("#" + id + " input[type=checkbox]").forEach(function (el) {
       el.checked = on;
       el.dispatchEvent(new Event("change", {bubbles: true}));
     });
   }
-  function mount() {
-    var grid = document.getElementById("ecp_shape-lim");
-    if (!grid || document.getElementById("shape-lim-actions")) return !!grid;
+  function mountActions(gridId, barId) {
+    var grid = document.getElementById(gridId);
+    if (!grid || document.getElementById(barId)) return !!grid;
     var bar = document.createElement("div");
-    bar.id = "shape-lim-actions";
+    bar.id = barId;
     var all = document.createElement("button");
     all.type = "button";
     all.className = "jenkins-button";
     all.textContent = "Select all";
-    all.addEventListener("click", function (event) { event.preventDefault(); setLimits(true); });
+    all.addEventListener("click", function (event) { event.preventDefault(); setChecked(gridId, true); });
     var none = document.createElement("button");
     none.type = "button";
     none.className = "jenkins-button";
     none.textContent = "Unselect all";
-    none.addEventListener("click", function (event) { event.preventDefault(); setLimits(false); });
+    none.addEventListener("click", function (event) { event.preventDefault(); setChecked(gridId, false); });
     bar.appendChild(all);
     bar.appendChild(none);
     grid.parentNode.insertBefore(bar, grid);
     return true;
+  }
+  function mount() {
+    var casesReady = mountActions("ecp_shape-case", "shape-case-actions");
+    mountActions("ecp_shape-lim", "shape-lim-actions");
+    return casesReady;
   }
   document.addEventListener("change", sync);
   document.addEventListener("input", sync);
@@ -280,11 +351,13 @@ pipeline {
         stage('Prepare Testbed') {
             steps {
                 script {
+                    def caseOrder = ['TS_05','TS_06','TS_07','TS_08','TS_09','TS_10','TS_11','TS_12','TS_13','TS_14','TS_15','TS_16','TS_17','TS_19','TS_21','TS_22','TS_23','TS_24','TS_25','TS_26','TS_27','TS_28','TS_29','TS_31','TS_32','TS_33','TS_34','TS_35','TS_36','TS_37','TS_38','TS_39','TS_40','TS_42','TS_43','TS_44']
+                    def cases = selectedValues('CASES', caseOrder)
                     def bandwidths = selectedValues('BANDWIDTH', ['HT20', 'HT40+', 'HT80'])
                     def limitOrder = (1..10).collect { "${it * 10}/${it * 10}" }
                     def limits = selectedValues('LIMITS', limitOrder)
-                    if (bandwidths.isEmpty() || limits.isEmpty()) {
-                        error('Tick at least one bandwidth and one limit.')
+                    if (cases.isEmpty() && (bandwidths.isEmpty() || limits.isEmpty())) {
+                        error('Tick plan cases, or a bandwidth and a limit for a custom sweep.')
                     }
                     def packet = wholeNumber('Packet size')
                     def seconds = wholeNumber('Seconds each')
@@ -292,8 +365,9 @@ pipeline {
                     def trexIp = ipv4('TRex server IP', '192.168.1.2')
                     def btsIp = ipv4('BTS IP', '192.168.3.20')
                     def cpeIp = ipv4('CPE IP', '192.168.3.21')
-                    env.SHAPE_BANDWIDTHS = bandwidths.join(',')
-                    env.SHAPE_LIMITS = limits.join(',')
+                    env.SHAPE_CASES = cases.join(',')
+                    env.SHAPE_BANDWIDTHS = cases.isEmpty() ? bandwidths.join(',') : ''
+                    env.SHAPE_LIMITS = cases.isEmpty() ? limits.join(',') : ''
                     env.SHAPE_PACKET = packet
                     env.SHAPE_SECONDS = seconds
                     env.SHAPE_SU = suCount
@@ -303,8 +377,9 @@ pipeline {
                     echo '------------------------------------------'
                     echo 'UBR traffic shaping'
                     echo 'Agent:       test-qa-lab-01'
-                    echo "Bandwidth:   ${env.SHAPE_BANDWIDTHS}"
-                    echo "Limits:      ${env.SHAPE_LIMITS}"
+                    echo "Cases:       ${env.SHAPE_CASES ?: '(custom sweep)'}"
+                    echo "Bandwidth:   ${env.SHAPE_BANDWIDTHS ?: '(from the cases)'}"
+                    echo "Limits:      ${env.SHAPE_LIMITS ?: '(from the cases)'}"
                     echo 'DDRS:        enabled'
                     echo "BTS:         ${btsIp}"
                     echo "CPE:         ${cpeIp}"
@@ -338,8 +413,12 @@ pipeline {
                     cmd.append(" --stand test-qa-lab-01")
                     cmd.append(" --bts-ip '${env.SHAPE_BTS}'")
                     cmd.append(" --cpe-ip '${env.SHAPE_CPE}'")
-                    cmd.append(" --bandwidths '${env.SHAPE_BANDWIDTHS}'")
-                    cmd.append(" --limits '${env.SHAPE_LIMITS}'")
+                    if (env.SHAPE_CASES) {
+                        cmd.append(" --cases '${env.SHAPE_CASES}'")
+                    } else {
+                        cmd.append(" --bandwidths '${env.SHAPE_BANDWIDTHS}'")
+                        cmd.append(" --limits '${env.SHAPE_LIMITS}'")
+                    }
                     cmd.append(" --time ${env.SHAPE_SECONDS}")
                     cmd.append(" --packet-size ${env.SHAPE_PACKET}")
                     cmd.append(" --su-count ${env.SHAPE_SU}")
@@ -419,8 +498,9 @@ pipeline {
                     <p><strong>Bench:</strong> qa-lab-01</p>
                     <p><strong>BTS:</strong> ${env.SHAPE_BTS ?: '—'}</p>
                     <p><strong>CPE:</strong> ${env.SHAPE_CPE ?: '—'}</p>
-                    <p><strong>Bandwidth:</strong> ${env.SHAPE_BANDWIDTHS ?: '—'}</p>
-                    <p><strong>Limits:</strong> ${env.SHAPE_LIMITS ?: '—'}</p>
+                    <p><strong>Cases:</strong> ${env.SHAPE_CASES ?: 'custom sweep'}</p>
+                    <p><strong>Bandwidth:</strong> ${env.SHAPE_BANDWIDTHS ?: 'from the cases'}</p>
+                    <p><strong>Limits:</strong> ${env.SHAPE_LIMITS ?: 'from the cases'}</p>
                     <p><strong>DDRS:</strong> enabled</p>
                     <p><strong>Duration:</strong> ${env.SHAPE_SECONDS ?: '—'}s per run</p>
                     <p><strong>TRex server:</strong> ${env.SHAPE_TREX ?: '—'}</p>

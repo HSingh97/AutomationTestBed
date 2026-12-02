@@ -10,6 +10,8 @@ from pathlib import Path
 from utils.grafana_matrix_report import SENAO_LOGO_URL
 
 _CSV_FIELDS = [
+    "case_id",
+    "title",
     "bandwidth",
     "dllmt_mbps",
     "ullmt_mbps",
@@ -184,6 +186,7 @@ def write_shaping_report(path: Path, rows: list[dict], meta: dict) -> None:
         <table class="data-table">
           <thead>
             <tr>
+              <th class="left">Case</th>
               <th class="left">Bandwidth</th>
               <th>DL cap</th><th>UL cap</th>
               <th>dllmt</th><th>ullmt</th>
@@ -211,6 +214,7 @@ def _result_row(row: dict) -> str:
     pill = "ok" if result == "PASS" else "bad"
     return (
         "<tr>"
+        f"<td class='left'>{escape(str(row.get('case_id') or ''))}</td>"
         f"<td class='left'>{escape(str(row.get('bandwidth') or ''))}</td>"
         f"<td>{escape(str(row.get('dllmt_mbps') or ''))} Mbps</td>"
         f"<td>{escape(str(row.get('ullmt_mbps') or ''))} Mbps</td>"
@@ -226,7 +230,8 @@ def _result_row(row: dict) -> str:
 
 
 def _chart_panel(row: dict) -> str:
-    title = f"{row.get('bandwidth') or ''} {row.get('dllmt_mbps')}/{row.get('ullmt_mbps')}"
+    case_id = str(row.get("case_id") or "")
+    title = f"{case_id} {row.get('bandwidth') or ''} {row.get('dllmt_mbps')}/{row.get('ullmt_mbps')}".strip()
     points = list(row.get("samples") or [])
     svg = _svg(points, _num(row.get("dllmt_mbps")), _num(row.get("ullmt_mbps")))
     return (

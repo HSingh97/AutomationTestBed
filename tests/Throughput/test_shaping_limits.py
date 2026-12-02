@@ -1,6 +1,10 @@
+from traffic.shaping_cases import CASES, SKIPPED, phase_means, resolve_cases, suite_seconds
 from traffic.shaping_report import live_series
 from traffic.shaping_limits import (
+    judge_limit,
     judge_rate,
+    judge_released,
+    shaping_disable_shell,
     mbps_to_kbps,
     offer_mbps,
     parse_limits,
@@ -86,6 +90,49 @@ def test_live_series_uses_received_rates_over_the_run():
     assert points[1]["t"] == 5
     assert points[1]["dl"] == 20.2
     assert points[1]["ul"] == 19.4
+
+
+def test_sheet_cases_are_implemented_or_explicitly_skipped():
+    implemented = {case.case_id for case in CASES}
+    assert implemented.isdisjoint(SKIPPED)
+    expected = {f"TS_{index:02d}" for index in range(1, 45)}
+    assert implemented | set(SKIPPED) == expected
+
+
+def test_default_suite_excludes_the_hour_run():
+    lab = resolve_cases("lab")
+    assert "TS_44" not in {case.case_id for case in lab}
+    full = suite_seconds(resolve_cases("all"), 30)
+    default = suite_seconds(lab, 30)
+    assert full - default >= 3600
+    assert default > 60 * 60
+
+
+def test_phase_means_ignore_the_settle_interval():
+    samples = [
+        {"t": 5, "dl": 1, "ul": 1},
+        {"t": 40, "dl": 20, "ul": 5},
+        {"t": 80, "dl": 50, "ul": 5},
+    ]
+    means = phase_means(samples, 45, 2)
+    assert means[0]["n"] == 1
+    assert means[0]["dl"] == 20
+    assert means[1]["dl"] == 50
+
+
+def test_limit_must_be_reached_and_not_exceeded():
+    ok, _ = judge_limit(20, 19)
+    assert ok
+    ok, detail = judge_limit(20, 30)
+    assert not ok
+    assert "above" in detail
+    ok, detail = judge_released(50, 40)
+    assert not ok
+    ok, detail = judge_released(50, 80)
+    assert ok
+    shell = shaping_disable_shell(1)
+    assert "remote_exec" not in shell
+    assert shell.endswith("ucidyn apply")
 
 
 def test_judge_rate_passes_near_the_cap_and_fails_when_uncapped():

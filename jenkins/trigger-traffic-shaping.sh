@@ -13,6 +13,7 @@ JENKINS_URL="${JENKINS_URL:-http://127.0.0.1:8081}"
 JENKINS_USER="${JENKINS_USER:-harman}"
 JOB_PATH="job/Automation%20Framework/job/Traffic%20Shaping"
 
+CASES="${CASES:-}"
 BANDWIDTH="${BANDWIDTH:-HT20}"
 LIMITS="${LIMITS:-10/10}"
 DURATION="${DURATION:-30}"
@@ -29,6 +30,7 @@ usage() {
 Usage: trigger-traffic-shaping.sh [OPTIONS]
 
 Options:
+  --cases LIST        TS_05,TS_11 or lab or all (runs the plan instead of a custom sweep)
   --bandwidth LIST    HT20,HT40+,HT80 (default: HT20)
   --limits LIST       10/10,20/20,... or all (default: 10/10)
   --time SECONDS      Per-limit duration (default: 30)
@@ -45,6 +47,7 @@ EOF
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --stand) echo "This job runs only on qa-lab-01" >&2; exit 1 ;;
+    --cases) CASES="$2"; shift 2 ;;
     --bandwidth) BANDWIDTH="$2"; shift 2 ;;
     --limits) LIMITS="$2"; shift 2 ;;
     --time) DURATION="$2"; shift 2 ;;
@@ -108,6 +111,7 @@ CRUMB="$(python3 -c "import json,sys; print(json.load(sys.stdin).get('crumb','')
 CRUMB_FIELD="$(python3 -c "import json,sys; print(json.load(sys.stdin).get('crumbRequestField','Jenkins-Crumb'))" <<<"$CRUMB_JSON")"
 
 POST_DATA=(
+  --data-urlencode "CASES=${CASES}"
   --data-urlencode "BANDWIDTH=${BANDWIDTH}"
   --data-urlencode "LIMITS=${LIMITS}"
   --data-urlencode "BTS IP=${BTS_IP}"
@@ -118,8 +122,20 @@ POST_DATA=(
   --data-urlencode "TRex server IP=${TREX_SERVER}"
 )
 
+if [[ -n "${CASES}" ]]; then
+  CASES="$(python3 - <<PY
+from traffic.shaping_cases import resolve_cases
+print(",".join(case.case_id for case in resolve_cases("${CASES}")))
+PY
+)"
+fi
+
 echo "[jenkins] Triggering Traffic Shaping on qa-lab-01"
-echo "[jenkins] Bandwidth ${BANDWIDTH}  Limits ${LIMITS}  ${DURATION}s"
+if [[ -n "${CASES}" ]]; then
+  echo "[jenkins] Cases ${CASES}  ${DURATION}s"
+else
+  echo "[jenkins] Bandwidth ${BANDWIDTH}  Limits ${LIMITS}  ${DURATION}s"
+fi
 HTTP="$(curl -s -D /tmp/trigger-shaping.hdr -o /tmp/trigger-shaping.out -w "%{http_code}" \
   -u "${JENKINS_USER}:${JENKINS_TOKEN}" -X POST \
   -H "${CRUMB_FIELD}: ${CRUMB}" \
