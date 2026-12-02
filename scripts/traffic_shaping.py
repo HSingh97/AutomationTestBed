@@ -43,7 +43,11 @@ from traffic.shaping_limits import (
     uci_is_on,
 )
 from traffic.su_link_ping import wait_for_su_links
-from traffic.trex_runner import run_trex_stats_check
+from traffic.trex_runner import (
+    release_kept_trex_servers,
+    run_trex_stats_check,
+    stop_remote_trex_servers,
+)
 from utils.bench_config import profile_for_stand, recovery_profile_for_stand
 from utils.console_output import enable_live_console_output
 from utils.profile_manager import load_profile_bundle
@@ -367,6 +371,13 @@ def _read_firmware(ip: str, user: str, password: str) -> str:
     return version
 
 
+def _release_trex(host: str, user: str, password: str) -> None:
+    if not host:
+        return
+    release_kept_trex_servers()
+    stop_remote_trex_servers([host], trex_user=user, trex_password=password)
+
+
 def _mbps(section: dict | None, key: str) -> float:
     try:
         return float((section or {}).get(key) or 0.0)
@@ -397,6 +408,8 @@ def _run_traffic(
         strict=False,
         radio_idx=ctx["radio_idx"],
     )
+    deploy_script = bool(ctx["args"].deploy_client_script) and not ctx.get("trex_script_deployed")
+    ctx["trex_script_deployed"] = True
     return run_trex_stats_check(
         trex_server=ctx["trex_server"],
         duration_s=int(duration_s),
@@ -422,8 +435,8 @@ def _run_traffic(
         dut_user=ctx["user"],
         dut_password=ctx["password"],
         dut_radio_idx=ctx["radio_idx"],
-        deploy_client_script=bool(ctx["args"].deploy_client_script),
-        keep_server_running=False,
+        deploy_client_script=deploy_script,
+        restart_only_if_down=True,
         on_elapsed=on_elapsed,
     )
 
@@ -760,8 +773,10 @@ def run(args: argparse.Namespace) -> int:
         )
         failed = sum(1 for row in rows if row.get("result") != "PASS")
         print(f"[SHAPING] {len(rows) - failed}/{len(rows)} passed")
+        _release_trex(trex_server, trex_user, trex_password)
         return 1 if failed else 0
 
+    trex_script_deployed = [False]
     for bandwidth in bandwidths:
         print(f"\n>>> Bandwidth {bandwidth}")
         try:
@@ -864,9 +879,10 @@ def run(args: argparse.Namespace) -> int:
                     dut_user=user,
                     dut_password=password,
                     dut_radio_idx=radio_idx,
-                    deploy_client_script=bool(args.deploy_client_script),
-                    keep_server_running=False,
+                    deploy_client_script=bool(args.deploy_client_script) and not trex_script_deployed[0],
+                    restart_only_if_down=True,
                 )
+                trex_script_deployed[0] = True
                 measured_dl = _mbps(result.get("downlink"), "rx_mbps")
                 measured_ul = _mbps(result.get("uplink"), "rx_mbps")
                 row["measured_dl_mbps"] = f"{measured_dl:.2f}"
@@ -896,6 +912,7 @@ def run(args: argparse.Namespace) -> int:
     )
     failed = sum(1 for row in rows if row.get("result") != "PASS")
     print(f"[SHAPING] {len(rows) - failed}/{len(rows)} passed")
+    _release_trex(trex_server, trex_user, trex_password)
     return 1 if failed else 0
 
 

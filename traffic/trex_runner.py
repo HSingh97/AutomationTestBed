@@ -186,6 +186,43 @@ def _unique_trex_hosts(*hosts: str | None) -> list[str]:
     return ordered
 
 
+_KEPT_TREX: list[tuple[str, subprocess.Popen[str], _OutputCollector]] = []
+
+
+def _drop_dead_kept_trex() -> None:
+    alive: list[tuple[str, subprocess.Popen[str], _OutputCollector]] = []
+    for host, process, collector in _KEPT_TREX:
+        if process.poll() is None:
+            alive.append((host, process, collector))
+        else:
+            collector.join(timeout=1)
+    _KEPT_TREX[:] = alive
+
+
+def _remember_trex_server(
+    host: str,
+    process: subprocess.Popen[str],
+    collector: _OutputCollector,
+) -> None:
+    _KEPT_TREX.append((host, process, collector))
+
+
+def release_kept_trex_servers() -> None:
+    """Close TRex SSH sessions this process kept alive across cases."""
+    kept = list(_KEPT_TREX)
+    _KEPT_TREX.clear()
+    for host, process, collector in kept:
+        if process.poll() is None:
+            print(f"[TRex] Stopping kept TRex session on {host}")
+            process.terminate()
+            try:
+                process.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=5)
+        collector.join(timeout=2)
+
+
 def _start_trex_server(
     *,
     trex_server: str,
@@ -1184,6 +1221,7 @@ def run_trex_stats_check(
     dut_sample_interval_s: int = 5,
     reuse_existing_server: bool = False,
     keep_server_running: bool = False,
+    restart_only_if_down: bool = False,
     deploy_client_script: bool = False,
     on_elapsed: Callable[[float], None] | None = None,
 ) -> dict[str, object]:
@@ -1193,6 +1231,9 @@ def run_trex_stats_check(
     server_output = ""
     client_output = ""
     server_reused = False
+    if restart_only_if_down:
+        reuse_existing_server = True
+        keep_server_running = True
     su_hosts = _unique_trex_hosts(
         trex_server_su,
         trex_server_su2,
@@ -1270,6 +1311,8 @@ def run_trex_stats_check(
     result: dict[str, object] | None = None
 
     try:
+        if restart_only_if_down:
+            _drop_dead_kept_trex()
         if reuse_existing_server and _all_trex_servers_running(
             all_server_hosts,
             trex_user=trex_user,
@@ -1574,7 +1617,23 @@ def run_trex_stats_check(
         trex_completed_ok = bool(
             result is not None and (result.get("validation") or {}).get("passed")
         )
-        should_stop = not server_reused and not (keep_server_running and trex_completed_ok)
+        started_server_died = (
+            server_process is not None and server_process.poll() is not None
+        ) or any(process.poll() is not None for _, process, _ in extra_server_handles)
+        if restart_only_if_down:
+            # A failed limit check is not a reason to bounce TRex. The next case
+            # starts a server only when this process has already exited.
+            should_stop = started_server_died and not server_reused
+        else:
+            should_stop = not server_reused and not (keep_server_running and trex_completed_ok)
+        if restart_only_if_down and not should_stop:
+            if server_process is not None and server_collector is not None:
+                _remember_trex_server(trex_server, server_process, server_collector)
+                server_process = None
+                server_collector = None
+            for host, process, collector in extra_server_handles:
+                _remember_trex_server(host, process, collector)
+            extra_server_handles.clear()
         if should_stop:
             if server_process is not None and server_collector is not None:
                 print(f"[TRex] Stopping TRex server on {trex_server}")
