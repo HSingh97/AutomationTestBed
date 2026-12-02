@@ -147,7 +147,7 @@ def test_shaping_report_uses_the_shared_grafana_theme(tmp_path):
         [
             {
                 "case_id": "TS_08",
-                "title": "UL 20",
+                "title": "Lower UL 100 to 20",
                 "bandwidth": "HT40+",
                 "dllmt_mbps": 100,
                 "ullmt_mbps": 20,
@@ -178,6 +178,7 @@ def test_shaping_report_uses_the_shared_grafana_theme(tmp_path):
     assert "timeSeriesChart" in text
     assert "chart.js" in text
     assert "span-6 chart-panel" not in text
+    assert "class='title'>Lower UL 100 to 20</td>" in text
     ht20 = text.index("TS_01")
     ht40 = text.index("TS_08")
     assert ht20 < ht40

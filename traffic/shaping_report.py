@@ -37,7 +37,14 @@ _EXTRA_CSS = """
     #timeSeriesChart { width: 100% !important; height: 320px !important; }
     #iterLog tbody tr.case-row { cursor: pointer; }
     #iterLog tbody tr.case-row.selected > td { box-shadow: inset 0 0 0 1px var(--accent); }
+    #iterLog td.title {
+      white-space: nowrap;
+      word-break: normal;
+      text-align: left;
+      max-width: none;
+    }
     #iterLog td.detail { white-space: normal; text-align: left; min-width: 220px; }
+    .series-title { white-space: normal; overflow: visible; }
     .fw-pill {
       display: inline-block;
       padding: 4px 10px;
@@ -388,7 +395,7 @@ def _log_rows(rows: list[dict]) -> list[str]:
         html.append(
             f"<tr class='case-row {row_cls} bw-tone-{tone}' data-key='{index}'>"
             f"<td class='mono'>{escape(str(row.get('case_id') or ''))}</td>"
-            f"<td>{escape(str(row.get('title') or ''))}</td>"
+            f"<td class='title'>{escape(str(row.get('title') or ''))}</td>"
             f"<td>{_bw_chip(bandwidth)}</td>"
             f"<td class='mono'>{escape(_mbps(row.get('dllmt_mbps')))}</td>"
             f"<td class='mono'>{escape(_mbps(row.get('ullmt_mbps')))}</td>"
