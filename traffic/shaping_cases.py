@@ -12,7 +12,7 @@ APPLY_S = 45
 TREX_S = 45
 BANDWIDTH_S = 70
 REBOOT_S = 360
-STABILITY_S = 3600
+STABILITY_S = 120
 LIVE_MIN_S = 90
 
 _BW_RANK = {"HT20": 0, "HT40+": 1, "HT80": 2, "HT160": 3}
@@ -152,13 +152,13 @@ def live_phase_s(seconds_each: int) -> int:
     return max(int(seconds_each), LIVE_MIN_S)
 
 
-def case_seconds(case: ShapingCase, seconds_each: int) -> int:
+def case_seconds(case: ShapingCase, seconds_each: int, stability_s: int = STABILITY_S) -> int:
     """Radio apply, TRex setup, and traffic. Excludes the channel-width change."""
     each = max(int(seconds_each), 1)
     if case.mode == "stability":
         traffic_runs = 1
         applies = 1
-        duration = STABILITY_S
+        duration = max(int(stability_s), 1)
     elif case.mode == "live":
         traffic_runs = 1
         applies = 1
@@ -179,14 +179,14 @@ def case_seconds(case: ShapingCase, seconds_each: int) -> int:
     return applies * APPLY_S + traffic_runs * TREX_S + reboot + duration
 
 
-def suite_seconds(cases: list[ShapingCase], seconds_each: int) -> int:
+def suite_seconds(cases: list[ShapingCase], seconds_each: int, stability_s: int = STABILITY_S) -> int:
     total = 0
     previous = ""
     for case in ordered_cases(cases):
         if case.bandwidth != previous:
             total += BANDWIDTH_S
             previous = case.bandwidth
-        total += case_seconds(case, seconds_each)
+        total += case_seconds(case, seconds_each, stability_s)
     return total
 
 
@@ -244,7 +244,7 @@ def window_means(samples: list[dict], window_s: float, *, skip_s: float = 20.0) 
 
 
 def js_plan() -> dict[str, list]:
-    """Budget rows for the Jenkins total: bandwidth, runs, applies, reboot, phases, fixed seconds."""
+    """Budget rows: bandwidth, runs, applies, reboot, live phases, stability flag."""
     plan: dict[str, list] = {}
     for case in CASES:
         if case.mode == "release":
@@ -259,6 +259,6 @@ def js_plan() -> dict[str, list]:
             applies,
             1 if case.mode == "reboot" else 0,
             len(case.phases) if case.mode == "live" else 0,
-            STABILITY_S if case.mode == "stability" else 0,
+            1 if case.mode == "stability" else 0,
         ]
     return plan

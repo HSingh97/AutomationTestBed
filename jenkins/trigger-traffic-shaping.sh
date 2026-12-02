@@ -17,6 +17,7 @@ CASES="${CASES:-}"
 BANDWIDTH="${BANDWIDTH:-HT20}"
 LIMITS="${LIMITS:-10/10}"
 DURATION="${DURATION:-30}"
+STABILITY="${STABILITY:-120}"
 PACKET_SIZE="${PACKET_SIZE:-1500}"
 SU_COUNT="${SU_COUNT:-1}"
 TREX_SERVER="${TREX_SERVER:-192.168.1.2}"
@@ -34,6 +35,7 @@ Options:
   --bandwidth LIST    HT20,HT40+,HT80 (default: HT20)
   --limits LIST       10/10,20/20,... or all (default: 10/10)
   --time SECONDS      Per-limit duration (default: 30)
+  --stability-time SECONDS  TS_44 to TS_49 duration (default: 120)
   --packet-size N     Frame size bytes (default: 1500)
   --su-count N        Number of SUs (default: 1)
   --trex-server IP    TRex server (default: 192.168.1.2)
@@ -51,6 +53,7 @@ while [[ $# -gt 0 ]]; do
     --bandwidth) BANDWIDTH="$2"; shift 2 ;;
     --limits) LIMITS="$2"; shift 2 ;;
     --time) DURATION="$2"; shift 2 ;;
+    --stability-time) STABILITY="$2"; shift 2 ;;
     --packet-size) PACKET_SIZE="$2"; shift 2 ;;
     --su-count) SU_COUNT="$2"; shift 2 ;;
     --trex-server|--trex-ip) TREX_SERVER="$2"; shift 2 ;;
@@ -118,6 +121,7 @@ POST_DATA=(
   --data-urlencode "CPE IP=${CPE_IP}"
   --data-urlencode "Packet size=${PACKET_SIZE}"
   --data-urlencode "Seconds each=${DURATION}"
+  --data-urlencode "Stability seconds=${STABILITY}"
   --data-urlencode "SU count=${SU_COUNT}"
   --data-urlencode "TRex server IP=${TREX_SERVER}"
 )

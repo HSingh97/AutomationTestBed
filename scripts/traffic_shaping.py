@@ -619,12 +619,15 @@ def _run_stability_case(ctx: dict, case, row: dict) -> None:
         case, ctx["bts_ip"], ctx["cpe_ip"], ctx["user"], ctx["password"], ctx["radio_idx"],
         case.dllmt, case.ullmt, True,
     )
+    duration = max(int(ctx["args"].stability_time), 1)
     result = _run_traffic(
-        ctx, STABILITY_S, row["offer_dl"], row["offer_ul"], case.direction,
+        ctx, duration, row["offer_dl"], row["offer_ul"], case.direction,
         packet_size=case.packet_size, protocol=case.protocol,
     )
     measured_dl, measured_ul = _store_measurement(row, result)
-    windows = window_means(row["samples"], 60)
+    window_s = 60 if duration >= 90 else max(duration, 1)
+    skip_s = 15 if duration > 40 else 0
+    windows = window_means(row["samples"], window_s, skip_s=skip_s)
     details = []
     passed = True
     if not windows:
@@ -633,14 +636,14 @@ def _run_stability_case(ctx: dict, case, row: dict) -> None:
     for index, window in enumerate(windows):
         if window["n"] < 1:
             passed = False
-            details.append(f"minute {index + 1} had no traffic")
+            details.append(f"window {index + 1} had no traffic")
             continue
         ok, detail = _judge_caps(case, case.dllmt, case.ullmt, window["dl"], window["ul"], True)
         if not ok:
             passed = False
-            details.append(f"minute {index + 1} {detail}")
+            details.append(f"window {index + 1} {detail}")
     if passed:
-        details.append(f"held for {len(windows)} minutes; DL {measured_dl:.1f} UL {measured_ul:.1f}")
+        details.append(f"held across {len(windows)} windows; DL {measured_dl:.1f} UL {measured_ul:.1f}")
     row["result"] = "PASS" if passed else "FAIL"
     row["detail"] = "; ".join(details)
     print(f"[SHAPING] {case.case_id} {row['result']} — {row['detail']}")
@@ -688,9 +691,9 @@ def run(args: argparse.Namespace) -> int:
     print(f"BTS:         {bts_ip}  firmware {bts_fw or 'unknown'}")
     print(f"CPE:         {cpe_ip or '(discovered from the BTS)'}  firmware {cpe_fw or 'unknown'}")
     if cases:
-        eta = suite_seconds(cases, int(args.time))
+        eta = suite_seconds(cases, int(args.time), int(args.stability_time))
         print(f"Cases:       {len(cases)}  {format_eta(eta)}")
-        print(f"Duration:    {args.time}s each, live steps at least {live_phase_s(int(args.time))}s")
+        print(f"Duration:    {args.time}s each, stability {args.stability_time}s, live steps at least {live_phase_s(int(args.time))}s")
     else:
         print(f"Bandwidths:  {', '.join(bandwidths)}")
         print(f"Limits:      {', '.join(f'{dl}/{ul}' for dl, ul in limits)} Mbps")
@@ -889,6 +892,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--limits", default="10/10")
     parser.add_argument("--cases", default="", help="TS_05,TS_06 or lab or all")
     parser.add_argument("--time", type=int, default=PERFORMANCE_DEFAULTS["duration_s"])
+    parser.add_argument("--stability-time", type=int, default=STABILITY_S)
     parser.add_argument("--packet-size", type=int, default=1500)
     parser.add_argument("--su-count", type=int, default=1)
     parser.add_argument("--radio-index", type=int, default=1)

@@ -107,7 +107,7 @@ def test_default_suite_excludes_the_hour_run():
     assert "TS_01" in lab_ids
     full = suite_seconds(resolve_cases("all"), 30)
     default = suite_seconds(lab, 30)
-    assert full - default >= 6 * 3600
+    assert full - default >= 6 * 120
     assert default > 60 * 60
 
 

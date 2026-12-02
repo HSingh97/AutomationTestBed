@@ -137,6 +137,12 @@ properties([
         ],
         [
             $class: 'StringParameterDefinition',
+            name: 'Stability seconds',
+            defaultValue: '120',
+            description: ''
+        ],
+        [
+            $class: 'StringParameterDefinition',
             name: 'SU count',
             defaultValue: '1',
             description: ''
@@ -209,7 +215,7 @@ properties([
 </style>
 <script>
 (function () {
-  var PLAN = {"TS_01":["HT20",1,1,0,0,0],"TS_02":["HT20",1,1,0,0,0],"TS_03":["HT20",1,1,0,0,0],"TS_04":["HT20",1,1,0,0,0],"TS_05":["HT20",1,1,0,0,0],"TS_06":["HT20",1,1,0,0,0],"TS_07":["HT20",1,1,0,0,0],"TS_08":["HT40+",1,1,0,0,0],"TS_09":["HT40+",1,1,0,0,0],"TS_10":["HT40+",1,1,0,0,0],"TS_11":["HT20",1,1,0,0,0],"TS_12":["HT20",1,1,0,0,0],"TS_13":["HT40+",1,1,0,0,0],"TS_14":["HT40+",1,1,0,0,0],"TS_15":["HT40+",1,1,0,0,0],"TS_16":["HT40+",1,1,0,0,0],"TS_17":["HT20",1,1,0,0,0],"TS_19":["HT40+",1,1,0,0,0],"TS_21":["HT20",1,1,0,0,0],"TS_22":["HT20",1,1,0,0,0],"TS_23":["HT20",1,1,0,0,0],"TS_24":["HT20",1,1,0,0,0],"TS_25":["HT20",2,2,0,0,0],"TS_26":["HT20",2,2,0,0,0],"TS_27":["HT20",2,2,0,0,0],"TS_28":["HT20",2,2,0,0,0],"TS_29":["HT20",2,2,0,0,0],"TS_31":["HT20",1,1,0,2,0],"TS_32":["HT20",1,1,0,2,0],"TS_33":["HT20",1,1,0,2,0],"TS_34":["HT20",1,1,0,2,0],"TS_35":["HT20",1,1,0,3,0],"TS_36":["HT20",1,1,0,3,0],"TS_37":["HT20",1,1,0,2,0],"TS_38":["HT20",1,2,0,0,0],"TS_39":["HT20",1,1,0,4,0],"TS_40":["HT20",1,1,0,3,0],"TS_42":["HT20",1,1,1,0,0],"TS_43":["HT20",1,1,0,2,0],"TS_44":["HT40+",1,1,0,0,3600],"TS_45":["HT40+",1,1,0,0,3600],"TS_46":["HT40+",1,1,0,0,3600],"TS_47":["HT40+",1,1,0,0,3600],"TS_48":["HT40+",1,1,0,0,3600],"TS_49":["HT40+",1,1,0,0,3600]};
+  var PLAN = {"TS_01":["HT20",1,1,0,0,0],"TS_02":["HT20",1,1,0,0,0],"TS_03":["HT20",1,1,0,0,0],"TS_04":["HT20",1,1,0,0,0],"TS_05":["HT20",1,1,0,0,0],"TS_06":["HT20",1,1,0,0,0],"TS_07":["HT20",1,1,0,0,0],"TS_08":["HT40+",1,1,0,0,0],"TS_09":["HT40+",1,1,0,0,0],"TS_10":["HT40+",1,1,0,0,0],"TS_11":["HT20",1,1,0,0,0],"TS_12":["HT20",1,1,0,0,0],"TS_13":["HT40+",1,1,0,0,0],"TS_14":["HT40+",1,1,0,0,0],"TS_15":["HT40+",1,1,0,0,0],"TS_16":["HT40+",1,1,0,0,0],"TS_17":["HT20",1,1,0,0,0],"TS_19":["HT40+",1,1,0,0,0],"TS_21":["HT20",1,1,0,0,0],"TS_22":["HT20",1,1,0,0,0],"TS_23":["HT20",1,1,0,0,0],"TS_24":["HT20",1,1,0,0,0],"TS_25":["HT20",2,2,0,0,0],"TS_26":["HT20",2,2,0,0,0],"TS_27":["HT20",2,2,0,0,0],"TS_28":["HT20",2,2,0,0,0],"TS_29":["HT20",2,2,0,0,0],"TS_31":["HT20",1,1,0,2,0],"TS_32":["HT20",1,1,0,2,0],"TS_33":["HT20",1,1,0,2,0],"TS_34":["HT20",1,1,0,2,0],"TS_35":["HT20",1,1,0,3,0],"TS_36":["HT20",1,1,0,3,0],"TS_37":["HT20",1,1,0,2,0],"TS_38":["HT20",1,2,0,0,0],"TS_39":["HT20",1,1,0,4,0],"TS_40":["HT20",1,1,0,3,0],"TS_42":["HT20",1,1,1,0,0],"TS_43":["HT20",1,1,0,2,0],"TS_44":["HT40+",1,1,0,0,1],"TS_45":["HT40+",1,1,0,0,1],"TS_46":["HT40+",1,1,0,0,1],"TS_47":["HT40+",1,1,0,0,1],"TS_48":["HT40+",1,1,0,0,1],"TS_49":["HT40+",1,1,0,0,1]};
   function count(id) {
     var n = 0;
     document.querySelectorAll("#" + id + " input[type=checkbox]").forEach(function (el) {
@@ -228,10 +234,17 @@ properties([
     });
     return ids;
   }
+  function stabilitySeconds() {
+    var hidden = document.querySelector('input[name="name"][value="Stability seconds"]');
+    var row = hidden ? hidden.closest(".jenkins-form-item") : null;
+    var field = row ? row.querySelector("input.jenkins-input") : null;
+    var n = field ? parseInt(field.value, 10) : 120;
+    return n > 0 ? n : 120;
+  }
   function caseSeconds(id, each) {
     var plan = PLAN[id];
-    var runs = plan[1], applies = plan[2], reboot = plan[3], phases = plan[4], fixed = plan[5];
-    var duration = fixed ? fixed : (phases ? phases * Math.max(each, 90) : runs * each);
+    var runs = plan[1], applies = plan[2], reboot = plan[3], phases = plan[4], stability = plan[5];
+    var duration = stability ? stabilitySeconds() : (phases ? phases * Math.max(each, 90) : runs * each);
     return applies * 45 + runs * 45 + (reboot ? 360 : 0) + duration;
   }
   function caseTotal(ids, each) {
@@ -273,7 +286,7 @@ properties([
     }
     if (cases.length) {
       var mins = Math.round(caseTotal(cases, each) / 60);
-      bar.innerHTML = '<strong>' + cases.length + ' cases</strong> &nbsp;&middot;&nbsp; <strong>' + format(mins) + '</strong><div style="color:#5f6b76;margin-top:2px">Plan cases &middot; ' + each + 's traffic &middot; live steps at least 90s &middot; TS_44 to TS_49 are the 1 hour runs</div>';
+      bar.innerHTML = '<strong>' + cases.length + ' cases</strong> &nbsp;&middot;&nbsp; <strong>' + format(mins) + '</strong><div style="color:#5f6b76;margin-top:2px">Plan cases &middot; ' + each + 's traffic &middot; live steps at least 90s &middot; stability ' + stabilitySeconds() + 's each</div>';
       return;
     }
     var runs = bw * limits;
@@ -361,6 +374,11 @@ pipeline {
                     }
                     def packet = wholeNumber('Packet size')
                     def seconds = wholeNumber('Seconds each')
+                    def stabilityText = (params['Stability seconds'] ?: '120').toString().trim()
+                    if (!(stabilityText ==~ /[1-9][0-9]*/)) {
+                        error('Stability seconds must be a whole number, 1 or more.')
+                    }
+                    def stability = stabilityText
                     def suCount = wholeNumber('SU count')
                     def trexIp = ipv4('TRex server IP', '192.168.1.2')
                     def btsIp = ipv4('BTS IP', '192.168.3.20')
@@ -370,6 +388,7 @@ pipeline {
                     env.SHAPE_LIMITS = cases.isEmpty() ? limits.join(',') : ''
                     env.SHAPE_PACKET = packet
                     env.SHAPE_SECONDS = seconds
+                    env.SHAPE_STABILITY = stability
                     env.SHAPE_SU = suCount
                     env.SHAPE_TREX = trexIp
                     env.SHAPE_BTS = btsIp
@@ -385,6 +404,7 @@ pipeline {
                     echo "CPE:         ${cpeIp}"
                     echo "Packet:      ${packet}"
                     echo "Duration:    ${seconds}s"
+                    echo "Stability:   ${stability}s"
                     echo "SU count:    ${suCount}"
                     echo "TRex server: ${trexIp}"
                     echo '------------------------------------------'
@@ -420,6 +440,7 @@ pipeline {
                         cmd.append(" --limits '${env.SHAPE_LIMITS}'")
                     }
                     cmd.append(" --time ${env.SHAPE_SECONDS}")
+                    cmd.append(" --stability-time ${env.SHAPE_STABILITY}")
                     cmd.append(" --packet-size ${env.SHAPE_PACKET}")
                     cmd.append(" --su-count ${env.SHAPE_SU}")
                     cmd.append(" --trex-server '${env.SHAPE_TREX}'")
@@ -503,6 +524,7 @@ pipeline {
                     <p><strong>Limits:</strong> ${env.SHAPE_LIMITS ?: 'from the cases'}</p>
                     <p><strong>DDRS:</strong> enabled</p>
                     <p><strong>Duration:</strong> ${env.SHAPE_SECONDS ?: '—'}s per run</p>
+                    <p><strong>Stability:</strong> ${env.SHAPE_STABILITY ?: '120'}s each</p>
                     <p><strong>TRex server:</strong> ${env.SHAPE_TREX ?: '—'}</p>
                 """
 
