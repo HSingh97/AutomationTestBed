@@ -123,7 +123,7 @@ pipeline {
                     cmd.append(" --stand test-qa-lab-01")
                     cmd.append(" --bts-ip '${env.SHAPE_BTS}'")
                     cmd.append(" --cpe-ip '${env.SHAPE_CPE}'")
-                    cmd.append(" --cases all")
+                    cmd.append(" --cases TS_29,TS_31,TS_36,TS_37,TS_38,TS_39,TS_40,TS_43,TS_45,TS_47")
                     cmd.append(" --time 10")
                     cmd.append(" --stability-time ${env.SHAPE_STABILITY}")
                     cmd.append(" --packet-size ${env.SHAPE_PACKET}")

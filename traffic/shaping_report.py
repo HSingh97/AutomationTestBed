@@ -1,20 +1,15 @@
-"""Traffic-shaping HTML in the shared throughput-matrix Grafana theme."""
+"""Traffic-shaping HTML in the Senao validation execution report."""
 
 from __future__ import annotations
 
 import csv
-import json
+import os
 from datetime import datetime
 from html import escape
 from pathlib import Path
 
-from utils.grafana_matrix_report import (
-    _REPORT_CSS,
-    _bw_chip,
-    _bw_tone,
-    _device_chip,
-    _status_pill,
-)
+from traffic.shaping_cases import CASES
+from utils.regression_report import _render_testbed_summary_table
 from utils.senao_branding import senao_logo_src
 
 _CSV_FIELDS = [
@@ -33,30 +28,37 @@ _CSV_FIELDS = [
     "detail",
 ]
 
-_EXTRA_CSS = """
-    #timeSeriesChart { width: 100% !important; height: 320px !important; }
-    #iterLog tbody tr.case-row { cursor: pointer; }
-    #iterLog tbody tr.case-row.selected > td { box-shadow: inset 0 0 0 1px var(--accent); }
-    #iterLog td.title {
-      white-space: nowrap;
-      word-break: normal;
-      text-align: left;
-      max-width: none;
-    }
-    #iterLog td.detail { white-space: normal; text-align: left; min-width: 220px; }
-    .series-title { white-space: normal; overflow: visible; }
-    .fw-pill {
-      display: inline-block;
-      padding: 4px 10px;
-      border-radius: 999px;
-      background: #ecfdf5;
-      color: #047857;
-      border: 1px solid #a7f3d0;
-      font-family: ui-monospace, Consolas, monospace;
-      font-size: 13px;
-      font-weight: 700;
-    }
-"""
+_GROUP_ORDER = (
+    "Bandwidth Profile Validation",
+    "Enable/Disable Functionality",
+    "Bandwidth change on running link",
+    "Negative Tests",
+    "Stability",
+    "Custom sweep",
+)
+
+_CASE_GROUP = {case.case_id: case.group for case in CASES}
+
+_CRITICAL = (
+    "no route",
+    "ssh",
+    "did not boot",
+    "did not return",
+    "did not form",
+    "no samples",
+    "no throughput",
+    "not started",
+    "did not apply",
+    "limits did not",
+    "bandwidth apply failed",
+    "connect to host",
+)
+
+_STATUS_STYLE = {
+    "PASSED": ("#10b981", "#ecfdf5", "Outcome:"),
+    "PARTIAL": ("#d97706", "#fffbeb", "Test Partial:"),
+    "FAILED": ("#ef4444", "#fef2f2", "Critical Execution Error:"),
+}
 
 
 def live_series(samples: list[dict] | None) -> list[dict]:
@@ -87,252 +89,196 @@ def write_shaping_report(path: Path, rows: list[dict], meta: dict) -> None:
         for row in rows:
             writer.writerow({key: row.get(key, "") for key in _CSV_FIELDS})
 
-    ordered = _ordered_rows(rows)
-    passed = sum(1 for row in ordered if str(row.get("result") or "") == "PASS")
-    failed = sum(1 for row in ordered if str(row.get("result") or "") == "FAIL")
-    total = len(ordered)
-    pass_cls = "ok" if total and passed == total else "warn" if passed >= total / 2 else "bad"
-    bts_fw = str(meta.get("bts_fw") or "—")
-    cpe_fw = str(meta.get("cpe_fw") or "—")
-    bts_ip = str(meta.get("bts_ip") or "—")
-    cpe_ip = str(meta.get("cpe_ip") or "—")
-    generated = datetime.now().strftime("%Y-%m-%d %H:%M")
-    series, default_key = _series_payload(ordered)
-    log_rows = _log_rows(ordered)
+    grouped = _grouped_rows(rows)
+    stats = {"total": len(rows), "passed": 0, "partial": 0, "failed": 0}
+    for records in grouped.values():
+        for row in records:
+            status = _display_status(row)
+            if status == "PASSED":
+                stats["passed"] += 1
+            elif status == "PARTIAL":
+                stats["partial"] += 1
+            else:
+                stats["failed"] += 1
+
+    group_options = "".join(
+        f'<option value="{escape(name)}">{escape(name)}</option>\n' for name in grouped
+    )
+    body = _result_rows(grouped)
+    testbed_table = _render_testbed_summary_table(_testbed_summary(meta))
+    build_no = str(meta.get("build_number") or os.environ.get("BUILD_NUMBER") or "").strip() or "—"
+    target = str(meta.get("target") or meta.get("bts_ip") or "—")
+    report_timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
     document = f"""<!DOCTYPE html>
 <html lang="en">
 <head>
-  <meta charset="utf-8"/>
-  <meta name="viewport" content="width=device-width, initial-scale=1"/>
-  <title>UBR Traffic Shaping</title>
-  <link rel="preconnect" href="https://fonts.googleapis.com"/>
-  <link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700&family=Fraunces:opsz,wght@9..144,500;9..144,600&display=swap" rel="stylesheet"/>
-  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
-  <style>
-{_REPORT_CSS}
-{_EXTRA_CSS}
-  </style>
+    <title>Senao Quality Assurance Report</title>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap');
+        body {{ font-family: 'Inter', sans-serif; background-color: #eef2f7; color: #334155; margin: 0; padding: 28px 18px; }}
+        .wrap {{ max-width: min(1600px, 96vw); margin: 0 auto; }}
+        .hero {{
+          background: linear-gradient(135deg, #0f172a 0%, #1e3a8a 60%, #2563eb 100%);
+          color: #fff; border-radius: 14px; padding: 22px 26px; margin-bottom: 18px;
+          display: flex; justify-content: space-between; align-items: center; gap: 20px;
+        }}
+        .hero-main {{ flex: 1; min-width: 0; }}
+        .hero h1 {{ margin: 0 0 8px; font-size: 24px; }}
+        .hero-date {{ margin: 0; font-size: 14px; opacity: 0.92; font-weight: 500; }}
+        .hero-logo {{
+          flex-shrink: 0; background: #fff; border-radius: 10px; padding: 10px 14px;
+          box-shadow: 0 2px 8px rgba(15,23,42,0.15);
+        }}
+        .hero-logo img {{ display: block; height: 42px; width: auto; }}
+        .container {{ background: #ffffff; border-radius: 12px; box-shadow: 0 4px 6px -1px rgba(0,0,0,0.05), 0 2px 4px -1px rgba(0,0,0,0.03); overflow: hidden; border: 1px solid #cbd5e1; }}
+        .panel-top {{ padding: 20px 40px; border-bottom: 1px solid #e2e8f0; background: #fff; }}
+        .panel-top h2 {{ margin: 0 0 12px; font-size: 17px; color: #0f172a; }}
+        .run-meta {{ display: flex; gap: 24px; flex-wrap: wrap; font-size: 13px; color: #475569; margin-top: 14px; }}
+        .run-meta strong {{ color: #0f172a; }}
+        .panel-top h3 {{ margin: 18px 0 12px; font-size: 15px; color: #0f172a; }}
+        table.data-table {{
+          width: 100%; max-width: 100%; border-collapse: collapse; background: #fff;
+          border: 2px solid #cbd5e1; border-radius: 8px; overflow: hidden;
+          box-shadow: 0 1px 3px rgba(15,23,42,0.06);
+        }}
+        table.data-table th, table.data-table td {{
+          border: 1px solid #cbd5e1; padding: 12px 16px; text-align: center;
+        }}
+        table.data-table thead th {{
+          background: #f8fafc; color: #1e3a8a; font-size: 13px; font-weight: 700;
+          text-transform: uppercase; letter-spacing: 0.5px;
+        }}
+        table.data-table th.corner {{ background: #f1f5f9; width: 100px; }}
+        table.data-table th.row-label {{
+          text-align: left; background: #f8fafc; color: #0f172a;
+          font-size: 13px; font-weight: 600; padding-left: 14px;
+          text-transform: uppercase;
+        }}
+        table.data-table td {{ background: #fff; }}
+        .ip-cell {{ white-space: nowrap; font-family: Consolas, Monaco, monospace; font-size: 12px; }}
+        .summary-cards {{ display: flex; flex-wrap: wrap; padding: 30px 40px; gap: 16px; background-color: #f8fafc; border-bottom: 1px solid #e2e8f0; }}
+        .card {{ flex: 1 1 140px; min-width: 120px; padding: 18px 12px; border-radius: 10px; text-align: center; border: 1px solid #e2e8f0; background: #ffffff; box-shadow: 0 1px 3px rgba(0,0,0,0.02); cursor: pointer; transition: all 0.2s ease; }}
+        .card:hover {{ transform: translateY(-3px); box-shadow: 0 4px 6px -1px rgba(0,0,0,0.1); }}
+        .card.active {{ border-width: 2px; box-shadow: inset 0 0 0 1px rgba(0,0,0,0.05); transform: scale(0.98); }}
+        .card h3 {{ margin: 0; font-size: 32px; font-weight: 700; color: #0f172a; pointer-events: none; }}
+        .card p {{ margin: 8px 0 0 0; font-size: 12px; color: #64748b; text-transform: uppercase; font-weight: 600; letter-spacing: 0.5px; pointer-events: none; }}
+        .content {{ padding: 0 40px 40px 40px; }}
+        .controls {{ display: flex; justify-content: space-between; align-items: center; margin: 25px 0 15px 0; }}
+        .filter-group select {{ padding: 8px 12px; border-radius: 6px; border: 1px solid #cbd5e1; font-family: 'Inter', sans-serif; font-size: 13px; color: #334155; outline: none; cursor: pointer; }}
+        .filter-group label {{ font-weight: 600; font-size: 13px; color: #475569; margin-right: 10px; }}
+        table.results-table {{ width: 100%; border-collapse: collapse; }}
+        .results-table th, .results-table td {{ padding: 16px 20px; text-align: left; border-bottom: 1px solid #e2e8f0; vertical-align: top; }}
+        .results-table th {{ background-color: #ffffff; color: #64748b; font-weight: 600; text-transform: uppercase; font-size: 12px; letter-spacing: 0.5px; border-bottom: 2px solid #e2e8f0; }}
+        .results-table tr:hover {{ background-color: #f8fafc; transition: background-color 0.2s ease; }}
+        .group-header {{ background-color: #f1f5f9 !important; color: #334155; font-weight: 700; font-size: 13px; text-transform: uppercase; letter-spacing: 1px; padding-top: 24px; border-bottom: 2px solid #cbd5e1; }}
+        .badge {{ padding: 6px 12px; border-radius: 6px; font-size: 11px; font-weight: 700; text-align: center; display: inline-block; letter-spacing: 0.5px; text-transform: uppercase; box-shadow: 0 1px 2px rgba(0,0,0,0.05); }}
+        .reason-cell {{ font-size: 13px; color: #475569; line-height: 1.6; word-break: break-word; }}
+        .reason-title {{ font-weight: 600; color: #0f172a; margin-bottom: 10px; }}
+        .failure-list {{ margin-top: 6px; }}
+        .failure-item {{ position: relative; padding-left: 14px; margin-bottom: 8px; }}
+        .failure-item::before {{ content: "•"; position: absolute; left: 0; color: #ef4444; font-weight: bold; }}
+        .module-name-cell {{ max-width: 280px; }}
+        .module-name-short {{ font-weight: 500; color: #334155; line-height: 1.45; white-space: nowrap; }}
+    </style>
+    <script>
+        let currentStatus = 'ALL';
+        let currentGroup = 'ALL';
+
+        function setStatusFilter(status, element) {{
+            currentStatus = status;
+            document.querySelectorAll('.card').forEach(c => c.classList.remove('active'));
+            element.classList.add('active');
+            applyFilters();
+        }}
+
+        function setGroupFilter(group) {{
+            currentGroup = group;
+            applyFilters();
+        }}
+
+        function applyFilters() {{
+            const testRows = document.querySelectorAll('.test-row');
+            const groupHeaders = document.querySelectorAll('.group-header-row');
+            let groupVisibility = {{}};
+            groupHeaders.forEach(h => groupVisibility[h.dataset.group] = 0);
+            testRows.forEach(row => {{
+                const statusMatch = currentStatus === 'ALL' || row.dataset.status === currentStatus;
+                const groupMatch = currentGroup === 'ALL' || row.dataset.group === currentGroup;
+                if (statusMatch && groupMatch) {{
+                    row.style.display = '';
+                    groupVisibility[row.dataset.group]++;
+                }} else {{
+                    row.style.display = 'none';
+                }}
+            }});
+            groupHeaders.forEach(header => {{
+                header.style.display = groupVisibility[header.dataset.group] > 0 ? '' : 'none';
+            }});
+        }}
+    </script>
 </head>
 <body>
-  <header class="hero">
-    <div class="hero-shell">
-      <div class="hero-top">
-        <div>
-          <div class="hero-brand">
+    <div class="wrap">
+        <header class="hero">
+            <div class="hero-main">
+                <h1>Senao UBR Validation Execution Report</h1>
+                <p class="hero-date">{escape(report_timestamp)}</p>
+            </div>
             <div class="hero-logo">
-              <img src="{senao_logo_src()}" alt="Senao Networks"/>
+                <img src="{senao_logo_src()}" alt="Senao Networks"/>
             </div>
-            <div>
-              <div class="hero-eyebrow">Traffic shaping report</div>
-              <h1>Traffic Shaping</h1>
+        </header>
+        <div class="container">
+        <section class="panel-top">
+            <h2>Testbed Summary</h2>
+            {testbed_table}
+            <h3>Run Summary</h3>
+            <div class="run-meta">
+                <span><strong>Build release:</strong> #{escape(str(build_no))}</span>
+                <span><strong>Target device:</strong> {escape(target)}</span>
             </div>
-          </div>
-          <div class="hero-meta">
-            <span class="meta-chip">BTS {escape(bts_ip)}</span>
-            <span class="meta-chip">BTS FW {escape(bts_fw)}</span>
-            <span class="meta-chip">SU {escape(cpe_ip)}</span>
-            <span class="meta-chip">SU FW {escape(cpe_fw)}</span>
-          </div>
+        </section>
+        <div class="summary-cards">
+            <div class="card active" style="border-bottom: 4px solid #64748b;" onclick="setStatusFilter('ALL', this)">
+                <h3>{stats['total']}</h3><p>Total Executed</p>
+            </div>
+            <div class="card" style="border-bottom: 4px solid #10b981;" onclick="setStatusFilter('PASSED', this)">
+                <h3>{stats['passed']}</h3><p style="color: #10b981;">Fully Passed</p>
+            </div>
+            <div class="card" style="border-bottom: 4px solid #f59e0b;" onclick="setStatusFilter('PARTIAL', this)">
+                <h3>{stats['partial']}</h3><p style="color: #f59e0b;">Partial (Mismatches)</p>
+            </div>
+            <div class="card" style="border-bottom: 4px solid #ef4444;" onclick="setStatusFilter('FAILED', this)">
+                <h3>{stats['failed']}</h3><p style="color: #ef4444;">Critical Failures</p>
+            </div>
         </div>
-        <div class="hero-status">
-          <div class="hero-badge {pass_cls}">{passed}/{total} passed</div>
-          <div class="hero-time">{escape(generated)}</div>
+        <div class="content">
+            <div class="controls">
+                <div class="filter-group">
+                    <label for="groupFilter">Filter by Test Group:</label>
+                    <select id="groupFilter" onchange="setGroupFilter(this.value)">
+                        <option value="ALL">All Groups</option>
+                        {group_options}
+                    </select>
+                </div>
+            </div>
+            <table class="results-table">
+                <thead>
+                    <tr>
+                        <th style="width:12%">Module ID</th>
+                        <th style="width:22%">Module Name</th>
+                        <th style="width:12%">Status</th>
+                        <th style="width:54%">Execution Details</th>
+                    </tr>
+                </thead>
+                <tbody>
+{body}
+                </tbody>
+            </table>
         </div>
-      </div>
-      <div class="overview-strip">
-        <article class="ov-card tone-{pass_cls}">
-          <div class="ov-label">Result</div>
-          <div class="ov-value">{passed}<span>/{total}</span></div>
-          <div class="ov-sub">DDRS enabled</div>
-        </article>
-        <article class="ov-card">
-          <div class="ov-label">Failed</div>
-          <div class="ov-value">{failed}<span>cases</span></div>
-          <div class="ov-sub">cap not reached or above the limit</div>
-        </article>
-        <article class="ov-card">
-          <div class="ov-label">Plan</div>
-          <div class="ov-value">{total}<span>cases</span></div>
-          <div class="ov-sub">{escape(str(meta.get('duration_s') or '—'))}s traffic, stability uses the form</div>
-        </article>
-      </div>
+        </div>
     </div>
-  </header>
-
-  <main class="grid">
-    <section class="panel span-12">
-      <div class="panel-head">
-        <div>
-          <h2>Testbed summary</h2>
-          <p class="panel-desc">Firmware is the live /etc/version on each radio.</p>
-        </div>
-      </div>
-      <div class="table-scroll">
-        <table class="data-table testbed-table">
-          <thead>
-            <tr><th>Unit</th><th>Role</th><th>Mgmt IP</th><th>FW version</th></tr>
-          </thead>
-          <tbody>
-            <tr class="row-bts">
-              <td><strong>{_device_chip("BTS", is_bts=True)}</strong></td>
-              <td>Access point</td>
-              <td class="mono">{escape(bts_ip)}</td>
-              <td><span class="fw-pill">{escape(bts_fw)}</span></td>
-            </tr>
-            <tr>
-              <td><strong>{_device_chip("SU1")}</strong></td>
-              <td>Station</td>
-              <td class="mono">{escape(cpe_ip)}</td>
-              <td><span class="fw-pill">{escape(cpe_fw)}</span></td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
-    </section>
-
-    <section class="panel span-12 chart-panel" id="chartSection">
-      <div class="chart-head">
-        <h2>Throughput over the run</h2>
-        <div class="series-title" id="seriesTitle">Select a case</div>
-        <div class="series-meta" id="seriesMeta">Click a row to plot downlink and uplink against the cap.</div>
-      </div>
-      <div class="chart-wrap">
-        <canvas id="timeSeriesChart"></canvas>
-      </div>
-    </section>
-
-    <section class="panel span-12">
-      <div class="panel-head">
-        <div>
-          <h2>Results</h2>
-          <p class="panel-desc">20 MHz cases, then 40 MHz. Click a row for the live chart.</p>
-        </div>
-      </div>
-      <div class="table-scroll">
-        <table class="data-table" id="iterLog">
-          <thead>
-            <tr>
-              <th>Case</th><th>Title</th><th>BW</th>
-              <th>DL cap</th><th>UL cap</th>
-              <th>Measured DL</th><th>Measured UL</th>
-              <th>Result</th><th>Detail</th>
-            </tr>
-          </thead>
-          <tbody>
-            {''.join(log_rows)}
-          </tbody>
-        </table>
-      </div>
-    </section>
-  </main>
-  <script>
-    const seriesData = {json.dumps(series)};
-    let activeKey = {json.dumps(default_key)};
-    const gridColor = 'rgba(148,163,184,0.25)';
-    const chartEl = document.getElementById('timeSeriesChart');
-    const chart = new Chart(chartEl, {{
-      type: 'line',
-      data: {{ labels: [], datasets: [] }},
-      options: {{
-        responsive: true,
-        maintainAspectRatio: false,
-        interaction: {{ mode: 'index', intersect: false }},
-        plugins: {{
-          legend: {{
-            labels: {{ color: '#64748b', font: {{ family: 'Figtree', size: 12, weight: '600' }} }}
-          }},
-          tooltip: {{
-            backgroundColor: '#ffffff',
-            borderColor: '#e2e7ee',
-            borderWidth: 1,
-            titleColor: '#1e293b',
-            bodyColor: '#64748b',
-            titleFont: {{ family: 'Figtree', weight: '700' }},
-            bodyFont: {{ family: 'Figtree' }},
-            padding: 12,
-            cornerRadius: 10
-          }}
-        }},
-        scales: {{
-          x: {{
-            title: {{ display: true, text: 'Seconds', color: '#64748b', font: {{ weight: '600' }} }},
-            ticks: {{ color: '#64748b', font: {{ family: 'Figtree' }} }},
-            grid: {{ color: gridColor }}
-          }},
-          y: {{
-            title: {{ display: true, text: 'Throughput (Mbps)', color: '#64748b', font: {{ weight: '600' }} }},
-            ticks: {{ color: '#64748b' }},
-            grid: {{ color: gridColor }},
-            suggestedMin: 0
-          }}
-        }}
-      }}
-    }});
-
-    function selectCase(key) {{
-      activeKey = String(key);
-      document.querySelectorAll('#iterLog tr.case-row').forEach(el => {{
-        el.classList.toggle('selected', el.dataset.key === activeKey);
-      }});
-      const series = seriesData[activeKey] || {{ labels: [], dl: [], ul: [] }};
-      document.getElementById('seriesTitle').textContent = series.title || 'Select a case';
-      document.getElementById('seriesMeta').textContent = series.detail || 'No detail';
-      const capDl = Number(series.dl_cap || 0);
-      const capUl = Number(series.ul_cap || 0);
-      const labels = series.labels || [];
-      const peak = Math.max(capDl, capUl, 1, ...(series.dl || []), ...(series.ul || []));
-      chart.options.scales.y.min = 0;
-      chart.options.scales.y.max = labels.length ? undefined : peak;
-      chart.data.labels = labels;
-      chart.data.datasets = [
-        {{
-          label: 'Downlink RX',
-          data: series.dl || [],
-          borderColor: '#2563eb',
-          backgroundColor: 'rgba(37,99,235,0.12)',
-          fill: true,
-          tension: 0.2,
-          pointRadius: 2,
-          borderWidth: 2
-        }},
-        {{
-          label: 'Uplink RX',
-          data: series.ul || [],
-          borderColor: '#059669',
-          backgroundColor: 'rgba(5,150,105,0.08)',
-          fill: false,
-          tension: 0.2,
-          pointRadius: 2,
-          borderWidth: 2
-        }},
-        {{
-          label: 'DL cap',
-          data: labels.map(() => capDl),
-          borderColor: '#db2777',
-          borderDash: [6, 4],
-          pointRadius: 0,
-          borderWidth: 1.5,
-          fill: false
-        }},
-        {{
-          label: 'UL cap',
-          data: labels.map(() => capUl),
-          borderColor: '#9a6b2f',
-          borderDash: [2, 4],
-          pointRadius: 0,
-          borderWidth: 1.5,
-          fill: false
-        }}
-      ];
-      chart.update();
-    }}
-
-    document.querySelectorAll('#iterLog tr.case-row').forEach(el => {{
-      el.addEventListener('click', () => selectCase(el.dataset.key));
-    }});
-    if (activeKey) selectCase(activeKey);
-  </script>
 </body>
 </html>
 """
@@ -341,80 +287,101 @@ def write_shaping_report(path: Path, rows: list[dict], meta: dict) -> None:
     print(f"[REPORT] {csv_path}")
 
 
-def _ordered_rows(rows: list[dict]) -> list[dict]:
-    ranked = list(enumerate(rows))
-    ranked.sort(key=lambda item: (_bw_rank(str(item[1].get("bandwidth") or "")), item[0]))
-    return [row for _, row in ranked]
-
-
-def _bw_rank(bandwidth: str) -> int:
-    digits = "".join(ch for ch in bandwidth if ch.isdigit())
-    return {"20": 0, "40": 1, "80": 2, "160": 3}.get(digits, 9)
-
-
-def _series_payload(rows: list[dict]) -> tuple[dict, str]:
-    payload: dict[str, dict] = {}
-    default_key = "0" if rows else ""
-    for index, row in enumerate(rows):
-        samples = list(row.get("samples") or [])
-        if samples and default_key == "0" and not (rows[0].get("samples")):
-            default_key = str(index)
-        payload[str(index)] = {
-            "title": f"{row.get('case_id') or ''} {row.get('title') or ''} {row.get('bandwidth') or ''}".strip(),
-            "detail": str(row.get("detail") or "No live samples for this case."),
-            "labels": [str(point.get("t")) for point in samples],
-            "dl": [point.get("dl") for point in samples],
-            "ul": [point.get("ul") for point in samples],
-            "dl_cap": _num(row.get("dllmt_mbps")),
-            "ul_cap": _num(row.get("ullmt_mbps")),
+def _testbed_summary(meta: dict) -> dict:
+    def side(prefix: str, ip_key: str) -> dict:
+        return {
+            "model": str(meta.get(f"{prefix}_model") or "—"),
+            "fw_version": str(meta.get(f"{prefix}_fw") or "—"),
+            "ip": str(meta.get(ip_key) or "—"),
+            "vlan": str(meta.get(f"{prefix}_vlan") or "—"),
         }
-    return payload, default_key
+
+    return {"bts": side("bts", "bts_ip"), "cpe": side("cpe", "cpe_ip")}
 
 
-def _log_rows(rows: list[dict]) -> list[str]:
-    counts: dict[str, int] = {}
+def _grouped_rows(rows: list[dict]) -> dict[str, list[dict]]:
+    buckets: dict[str, list[dict]] = {}
     for row in rows:
-        bandwidth = str(row.get("bandwidth") or "—")
-        counts[bandwidth] = counts.get(bandwidth, 0) + 1
+        name = str(row.get("group") or _CASE_GROUP.get(str(row.get("case_id") or ""), "") or "Custom sweep")
+        buckets.setdefault(name, []).append(row)
+    ordered: dict[str, list[dict]] = {}
+    for name in _GROUP_ORDER:
+        if name in buckets:
+            ordered[name] = sorted(buckets.pop(name), key=_case_sort)
+    for name in sorted(buckets):
+        ordered[name] = sorted(buckets[name], key=_case_sort)
+    return ordered
+
+
+def _case_sort(row: dict) -> tuple:
+    case_id = str(row.get("case_id") or "")
+    digits = "".join(ch for ch in case_id if ch.isdigit())
+    return (int(digits) if digits else 10_000, case_id, str(row.get("bandwidth") or ""))
+
+
+def _display_status(row: dict) -> str:
+    result = str(row.get("result") or "").upper()
+    if result == "PASS":
+        return "PASSED"
+    detail = str(row.get("detail") or "").lower()
+    measured = str(row.get("measured_dl_mbps") or "").strip() or str(row.get("measured_ul_mbps") or "").strip()
+    if any(token in detail for token in _CRITICAL) or not measured:
+        return "FAILED"
+    return "PARTIAL"
+
+
+def _result_rows(grouped: dict[str, list[dict]]) -> str:
     html: list[str] = []
-    previous = ""
-    for index, row in enumerate(rows):
-        bandwidth = str(row.get("bandwidth") or "—")
-        if bandwidth != previous:
-            tone = _bw_tone(bandwidth)
-            count = counts[bandwidth]
-            html.append(
-                f"<tr class='bw-group-sep bw-tone-{tone}'>"
-                f"<td colspan='9'>{_bw_chip(bandwidth)}"
-                f"<span class='bw-group-meta'>{count} case{'s' if count != 1 else ''}</span></td></tr>"
-            )
-            previous = bandwidth
-        result = str(row.get("result") or "")
-        row_cls = "row-pass" if result == "PASS" else "row-fail" if result == "FAIL" else "row-skip"
-        tone = _bw_tone(bandwidth)
+    for group_name, records in grouped.items():
         html.append(
-            f"<tr class='case-row {row_cls} bw-tone-{tone}' data-key='{index}'>"
-            f"<td class='mono'>{escape(str(row.get('case_id') or ''))}</td>"
-            f"<td class='title'>{escape(str(row.get('title') or ''))}</td>"
-            f"<td>{_bw_chip(bandwidth)}</td>"
-            f"<td class='mono'>{escape(_mbps(row.get('dllmt_mbps')))}</td>"
-            f"<td class='mono'>{escape(_mbps(row.get('ullmt_mbps')))}</td>"
-            f"<td class='mono'>{escape(_mbps(row.get('measured_dl_mbps')))}</td>"
-            f"<td class='mono'>{escape(_mbps(row.get('measured_ul_mbps')))}</td>"
-            f"<td>{_status_pill(result) if result in {'PASS', 'FAIL', 'SKIP'} else escape(result or '—')}</td>"
-            f"<td class='detail'>{escape(str(row.get('detail') or ''))}</td>"
-            "</tr>"
+            f"""
+                    <tr class="group-header-row" data-group="{escape(group_name)}">
+                        <td colspan="4" class="group-header">↳ Test Group: {escape(group_name)}</td>
+                    </tr>
+            """
         )
-    return html
+        for row in records:
+            status = _display_status(row)
+            color, bg, title = _STATUS_STYLE[status]
+            title_color = "#0f172a" if status == "PASSED" else color
+            name = str(row.get("title") or row.get("bandwidth") or "").strip() or "—"
+            case_id = str(row.get("case_id") or "—")
+            bullets = "".join(
+                f"<div class='failure-item'>{escape(item)}</div>" for item in _detail_lines(row)
+            )
+            html.append(
+                f"""
+                    <tr class="test-row" data-group="{escape(group_name)}" data-status="{status}">
+                        <td style="font-weight: 600; color: #0f172a; white-space: nowrap;">{escape(case_id)}</td>
+                        <td class="module-name-cell"><div class="module-name-short">{escape(name)}</div></td>
+                        <td><span class="badge" style="background-color: {bg}; color: {color}; border: 1px solid {color}40;">{status}</span></td>
+                        <td class="reason-cell"><div class='reason-title' style='color:{title_color};'>{title}</div><div class='failure-list'>{bullets}</div></td>
+                    </tr>
+                """
+            )
+    return "".join(html)
 
 
-def _mbps(value: object) -> str:
+def _detail_lines(row: dict) -> list[str]:
+    lines: list[str] = []
+    bandwidth = str(row.get("bandwidth") or "").strip()
+    if bandwidth:
+        lines.append(
+            f"{bandwidth} cap DL {_plain(row.get('dllmt_mbps'))} Mbps, UL {_plain(row.get('ullmt_mbps'))} Mbps"
+        )
+    measured_dl = str(row.get("measured_dl_mbps") or "").strip()
+    measured_ul = str(row.get("measured_ul_mbps") or "").strip()
+    if measured_dl or measured_ul:
+        lines.append(f"Measured DL {_plain(measured_dl)} Mbps, UL {_plain(measured_ul)} Mbps")
+    detail = str(row.get("detail") or "").strip()
+    if detail:
+        lines.extend(part.strip() for part in detail.split(";") if part.strip())
+    return lines or ["No execution detail recorded."]
+
+
+def _plain(value: object) -> str:
     text = str(value or "").strip()
-    if not text:
-        return "—"
-    if text.endswith("Mbps"):
-        return text
-    return f"{text} Mbps"
+    return text or "—"
 
 
 def _elapsed_seconds(stamps: list[str]) -> list[float]:

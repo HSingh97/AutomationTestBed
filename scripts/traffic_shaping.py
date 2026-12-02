@@ -7,6 +7,7 @@ DDRS stays enabled. TRex offers several times the cap in both directions.
 from __future__ import annotations
 
 import argparse
+import os
 import re
 import sys
 import time
@@ -378,12 +379,42 @@ def _case_row(case, downlink: int, uplink: int, offer_dl: str, offer_ul: str) ->
         "measured_dl_mbps": "",
         "measured_ul_mbps": "",
         "samples": [],
+        "group": case.group,
         "result": "FAIL",
         "detail": "",
     }
 
 
 _FW_RE = re.compile(r"(\d+\.\d+\.\d+(?:\.\d+)?)")
+
+
+def _read_model(ip: str, user: str, password: str) -> str:
+    if not ip:
+        return ""
+    try:
+        from utils.regression_device_info import _parse_ademodel
+
+        raw = run_ssh_command(ip, user, password, "cat /etc/ademodel", timeout_s=20)
+    except Exception as exc:
+        print(f"[SHAPING] Model unread on {ip} ({exc})")
+        return ""
+    model = _parse_ademodel(raw)
+    print(f"[SHAPING] Model {ip} {model}")
+    return "" if model == "—" else model
+
+
+def _read_vlan(ip: str) -> str:
+    if not ip:
+        return ""
+    try:
+        from utils.regression_device_info import fetch_vlan_label
+
+        label = fetch_vlan_label(ip)
+    except Exception as exc:
+        print(f"[SHAPING] VLAN unread on {ip} ({exc})")
+        return ""
+    print(f"[SHAPING] VLAN {ip} {label or 'unknown'}")
+    return "" if label == "—" else label
 
 
 def _read_firmware(ip: str, user: str, password: str) -> str:
@@ -744,6 +775,23 @@ def run(args: argparse.Namespace) -> int:
 
     bts_fw = _read_firmware(bts_ip, user, password)
     cpe_fw = _read_firmware(cpe_ip, user, password)
+    bts_model = _read_model(bts_ip, user, password)
+    cpe_model = _read_model(cpe_ip, user, password)
+    bts_vlan = _read_vlan(bts_ip)
+    cpe_vlan = _read_vlan(cpe_ip)
+    report_meta = {
+        "bts_ip": bts_ip,
+        "cpe_ip": cpe_ip,
+        "bts_fw": bts_fw,
+        "cpe_fw": cpe_fw,
+        "bts_model": bts_model,
+        "cpe_model": cpe_model,
+        "bts_vlan": bts_vlan,
+        "cpe_vlan": cpe_vlan,
+        "target": bts_ip,
+        "build_number": os.environ.get("BUILD_NUMBER", ""),
+        "duration_s": args.time,
+    }
     print("=" * 72)
     print("UBR TRAFFIC SHAPING")
     print(f"Stand:       {stand}")
@@ -789,18 +837,7 @@ def run(args: argparse.Namespace) -> int:
             "qinq": svlan is not None and cvlan is not None,
         }
         rows = _run_catalog(ctx, cases)
-        write_shaping_report(
-            report_path,
-            rows,
-            {
-                "bandwidths": f"{len(cases)} cases",
-                "bts_ip": bts_ip,
-                "cpe_ip": cpe_ip,
-                "bts_fw": bts_fw,
-                "cpe_fw": cpe_fw,
-                "duration_s": args.time,
-            },
-        )
+        write_shaping_report(report_path, rows, report_meta)
         failed = sum(1 for row in rows if row.get("result") != "PASS")
         print(f"[SHAPING] {len(rows) - failed}/{len(rows)} passed")
         _release_trex(trex_server, trex_user, trex_password)
@@ -928,18 +965,7 @@ def run(args: argparse.Namespace) -> int:
                 print(f"[SHAPING] {label} FAIL — {exc}")
             rows.append(row)
 
-    write_shaping_report(
-        report_path,
-        rows,
-        {
-            "bandwidths": ", ".join(bandwidths),
-            "bts_ip": bts_ip,
-            "cpe_ip": cpe_ip,
-            "bts_fw": bts_fw,
-            "cpe_fw": cpe_fw,
-            "duration_s": args.time,
-        },
-    )
+    write_shaping_report(report_path, rows, report_meta)
     failed = sum(1 for row in rows if row.get("result") != "PASS")
     print(f"[SHAPING] {len(rows) - failed}/{len(rows)} passed")
     _release_trex(trex_server, trex_user, trex_password)
