@@ -138,6 +138,51 @@ def test_limit_must_be_reached_and_not_exceeded():
     assert shell.endswith("ucidyn apply")
 
 
+def test_shaping_report_uses_the_shared_grafana_theme(tmp_path):
+    from traffic.shaping_report import write_shaping_report
+
+    report = tmp_path / "shaping.html"
+    write_shaping_report(
+        report,
+        [
+            {
+                "case_id": "TS_08",
+                "title": "UL 20",
+                "bandwidth": "HT40+",
+                "dllmt_mbps": 100,
+                "ullmt_mbps": 20,
+                "measured_dl_mbps": "1.0",
+                "measured_ul_mbps": "19.0",
+                "result": "PASS",
+                "detail": "held",
+                "samples": [{"t": 0, "dl": 1.0, "ul": 18.0}, {"t": 5, "dl": 1.1, "ul": 19.0}],
+            },
+            {
+                "case_id": "TS_01",
+                "title": "DL 4",
+                "bandwidth": "HT20",
+                "dllmt_mbps": 4,
+                "ullmt_mbps": 4,
+                "measured_dl_mbps": "3.9",
+                "measured_ul_mbps": "0.2",
+                "result": "FAIL",
+                "detail": "below",
+                "samples": [{"t": 0, "dl": 3.9, "ul": 0.2}],
+            },
+        ],
+        {"bts_ip": "192.168.3.20", "cpe_ip": "192.168.3.21", "bts_fw": "1.0.0.205", "cpe_fw": "1.0.0.205", "duration_s": 10},
+    )
+    text = report.read_text(encoding="utf-8")
+    assert "hero-badge" in text
+    assert "Testbed summary" in text
+    assert "timeSeriesChart" in text
+    assert "chart.js" in text
+    assert "span-6 chart-panel" not in text
+    ht20 = text.index("TS_01")
+    ht40 = text.index("TS_08")
+    assert ht20 < ht40
+
+
 def test_judge_rate_passes_near_the_cap_and_fails_when_uncapped():
     ok, _ = judge_rate(10, 9.5)
     assert ok

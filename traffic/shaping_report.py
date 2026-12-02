@@ -1,13 +1,21 @@
-"""Grafana-style HTML for a traffic-shaping sweep."""
+"""Traffic-shaping HTML in the shared throughput-matrix Grafana theme."""
 
 from __future__ import annotations
 
 import csv
+import json
 from datetime import datetime
 from html import escape
 from pathlib import Path
 
-from utils.grafana_matrix_report import SENAO_LOGO_URL
+from utils.grafana_matrix_report import (
+    _REPORT_CSS,
+    _bw_chip,
+    _bw_tone,
+    _device_chip,
+    _status_pill,
+)
+from utils.senao_branding import senao_logo_src
 
 _CSV_FIELDS = [
     "case_id",
@@ -24,6 +32,24 @@ _CSV_FIELDS = [
     "result",
     "detail",
 ]
+
+_EXTRA_CSS = """
+    #timeSeriesChart { width: 100% !important; height: 320px !important; }
+    #iterLog tbody tr.case-row { cursor: pointer; }
+    #iterLog tbody tr.case-row.selected > td { box-shadow: inset 0 0 0 1px var(--accent); }
+    #iterLog td.detail { white-space: normal; text-align: left; min-width: 220px; }
+    .fw-pill {
+      display: inline-block;
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: #ecfdf5;
+      color: #047857;
+      border: 1px solid #a7f3d0;
+      font-family: ui-monospace, Consolas, monospace;
+      font-size: 13px;
+      font-weight: 700;
+    }
+"""
 
 
 def live_series(samples: list[dict] | None) -> list[dict]:
@@ -54,153 +80,252 @@ def write_shaping_report(path: Path, rows: list[dict], meta: dict) -> None:
         for row in rows:
             writer.writerow({key: row.get(key, "") for key in _CSV_FIELDS})
 
-    passed = sum(1 for row in rows if row.get("result") == "PASS")
+    ordered = _ordered_rows(rows)
+    passed = sum(1 for row in ordered if str(row.get("result") or "") == "PASS")
+    failed = sum(1 for row in ordered if str(row.get("result") or "") == "FAIL")
+    total = len(ordered)
+    pass_cls = "ok" if total and passed == total else "warn" if passed >= total / 2 else "bad"
     bts_fw = str(meta.get("bts_fw") or "—")
     cpe_fw = str(meta.get("cpe_fw") or "—")
-    tone = "tone-ok" if rows and passed == len(rows) else "tone-bad"
-    charts = "".join(_chart_panel(row) for row in rows)
+    bts_ip = str(meta.get("bts_ip") or "—")
+    cpe_ip = str(meta.get("cpe_ip") or "—")
+    generated = datetime.now().strftime("%Y-%m-%d %H:%M")
+    series, default_key = _series_payload(ordered)
+    log_rows = _log_rows(ordered)
+
     document = f"""<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="utf-8"/>
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
-  <title>Traffic shaping · {escape(bts_fw)}</title>
+  <title>UBR Traffic Shaping</title>
   <link rel="preconnect" href="https://fonts.googleapis.com"/>
   <link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700&family=Fraunces:opsz,wght@9..144,500;9..144,600&display=swap" rel="stylesheet"/>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
   <style>
-    :root {{
-      --bg: #f3f5f8; --surface: #ffffff; --line: #e2e7ee; --ink: #1e293b;
-      --muted: #64748b; --faint: #94a3b8; --ok: #1f7a55; --ok-soft: #eaf6f0; --ok-line: #bfe0cf;
-      --bad: #b42318; --bad-soft: #fef3f2; --bad-line: #f5c2c0;
-      --shadow: 0 1px 2px rgba(30, 41, 59, 0.04), 0 10px 28px rgba(30, 41, 59, 0.06);
-    }}
-    * {{ box-sizing: border-box; }}
-    body {{
-      margin: 0; color: var(--ink);
-      font-family: "Figtree", "Source Sans 3", system-ui, sans-serif;
-      background:
-        radial-gradient(900px 420px at 12% -8%, rgba(47, 111, 237, 0.08), transparent 60%),
-        linear-gradient(180deg, #f7f9fc 0%, var(--bg) 38%, #eef2f7 100%);
-    }}
-    .hero {{ padding: 28px 20px 8px; }}
-    .hero-shell {{
-      max-width: 1680px; margin: 0 auto; background: var(--surface);
-      border: 1px solid var(--line); border-radius: 22px; box-shadow: var(--shadow); overflow: hidden;
-    }}
-    .hero-top {{
-      display: flex; justify-content: space-between; gap: 20px; align-items: flex-start;
-      padding: 26px 28px 20px; border-bottom: 1px solid var(--line);
-    }}
-    .hero-brand {{ display: flex; align-items: center; gap: 18px; }}
-    .hero-logo {{
-      background: #fff; border: 1px solid var(--line); border-radius: 14px; padding: 12px 16px;
-    }}
-    .hero-logo img {{ display: block; height: 36px; width: auto; }}
-    .hero-eyebrow {{
-      font-size: 11px; text-transform: uppercase; letter-spacing: 0.16em; color: var(--faint); font-weight: 700;
-    }}
-    .hero h1 {{
-      margin: 6px 0 0; font-family: "Fraunces", Georgia, serif;
-      font-size: clamp(28px, 3.6vw, 40px); font-weight: 600; letter-spacing: -0.03em; line-height: 1.05;
-    }}
-    .overview-strip {{
-      display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px;
-      padding: 18px 20px 20px; background: linear-gradient(180deg, #f7f9fc, #f3f6fa);
-    }}
-    .ov-card {{
-      background: var(--surface); border: 1px solid var(--line); border-radius: 14px;
-      padding: 16px 18px; position: relative; overflow: hidden;
-    }}
-    .ov-card::before {{ content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 3px; background: #cbd5e1; }}
-    .ov-card.tone-ok::before {{ background: #5fad87; }}
-    .ov-card.tone-bad::before {{ background: #d57979; }}
-    .ov-label {{ font-size: 11px; text-transform: uppercase; letter-spacing: 0.12em; color: var(--faint); font-weight: 700; }}
-    .ov-value {{ margin-top: 8px; font-size: 28px; font-weight: 700; letter-spacing: -0.03em; line-height: 1; }}
-    .ov-sub {{ margin-top: 8px; font-size: 12px; color: var(--muted); }}
-    .grid {{
-      display: grid; grid-template-columns: repeat(12, 1fr); gap: 18px;
-      padding: 18px 20px 48px; max-width: 1680px; margin: 0 auto;
-    }}
-    .panel {{
-      background: var(--surface); border: 1px solid var(--line); border-radius: 16px; padding: 20px 22px;
-    }}
-    .span-12 {{ grid-column: span 12; }}
-    .span-6 {{ grid-column: span 6; }}
-    .panel h2 {{
-      margin: 0 0 14px; font-size: 12px; font-weight: 700; letter-spacing: 0.14em;
-      text-transform: uppercase; color: var(--muted);
-    }}
-    .chart-panel {{ padding: 0; overflow: hidden; }}
-    .chart-head {{ padding: 18px 22px 0; }}
-    .series-title {{
-      font-family: "Fraunces", Georgia, serif; font-size: 20px; font-weight: 600; letter-spacing: -0.02em;
-    }}
-    .legend {{ display: flex; gap: 14px; margin-top: 8px; flex-wrap: wrap; }}
-    .legend-item {{ display: inline-flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 600; }}
-    .swatch {{ width: 14px; height: 14px; border-radius: 3px; }}
-    .table-scroll {{ overflow: auto; border-radius: 12px; border: 1px solid var(--line); }}
-    table.data-table {{ width: 100%; border-collapse: collapse; font-size: 13px; background: var(--surface); }}
-    table.data-table th, table.data-table td {{
-      padding: 11px 14px; border-bottom: 1px solid #eef2f6; text-align: center; white-space: nowrap;
-    }}
-    table.data-table thead th {{
-      background: #f7f9fc; font-size: 10px; text-transform: uppercase; letter-spacing: 0.1em; color: var(--muted);
-    }}
-    table.data-table td.left, table.data-table th.left {{ text-align: left; }}
-    .pill {{
-      display: inline-block; padding: 3px 8px; border-radius: 999px; font-size: 12px; font-weight: 700;
-      background: #f4f7fb; border: 1px solid var(--line);
-    }}
-    .pill.ok {{ color: var(--ok); background: var(--ok-soft); border-color: var(--ok-line); }}
-    .pill.bad {{ color: var(--bad); background: var(--bad-soft); border-color: var(--bad-line); }}
-    @media (max-width: 1100px) {{
-      .span-6 {{ grid-column: span 12; }}
-      .overview-strip {{ grid-template-columns: 1fr 1fr; }}
-    }}
+{_REPORT_CSS}
+{_EXTRA_CSS}
   </style>
 </head>
 <body>
   <header class="hero">
     <div class="hero-shell">
       <div class="hero-top">
-        <div class="hero-brand">
-          <div class="hero-logo"><img src="{SENAO_LOGO_URL}" alt="Senao Networks"/></div>
-          <div>
-            <div class="hero-eyebrow">Senao traffic shaping report</div>
-            <h1>Traffic shaping</h1>
+        <div>
+          <div class="hero-brand">
+            <div class="hero-logo">
+              <img src="{senao_logo_src()}" alt="Senao Networks"/>
+            </div>
+            <div>
+              <div class="hero-eyebrow">Traffic shaping report</div>
+              <h1>Traffic Shaping</h1>
+            </div>
           </div>
+          <div class="hero-meta">
+            <span class="meta-chip">BTS {escape(bts_ip)}</span>
+            <span class="meta-chip">BTS FW {escape(bts_fw)}</span>
+            <span class="meta-chip">SU {escape(cpe_ip)}</span>
+            <span class="meta-chip">SU FW {escape(cpe_fw)}</span>
+          </div>
+        </div>
+        <div class="hero-status">
+          <div class="hero-badge {pass_cls}">{passed}/{total} passed</div>
+          <div class="hero-time">{escape(generated)}</div>
         </div>
       </div>
       <div class="overview-strip">
-        <article class="ov-card"><div class="ov-label">BTS firmware</div><div class="ov-value">{escape(bts_fw)}</div><div class="ov-sub">{escape(str(meta.get('bts_ip') or ''))}</div></article>
-        <article class="ov-card"><div class="ov-label">CPE firmware</div><div class="ov-value">{escape(cpe_fw)}</div><div class="ov-sub">{escape(str(meta.get('cpe_ip') or ''))}</div></article>
-        <article class="ov-card {tone}"><div class="ov-label">Result</div><div class="ov-value">{passed}/{len(rows)}</div><div class="ov-sub">DDRS enabled</div></article>
-        <article class="ov-card"><div class="ov-label">Bandwidth</div><div class="ov-value">{escape(str(meta.get('bandwidths') or '—'))}</div><div class="ov-sub">{escape(str(meta.get('duration_s') or ''))}s traffic each</div></article>
+        <article class="ov-card tone-{pass_cls}">
+          <div class="ov-label">Result</div>
+          <div class="ov-value">{passed}<span>/{total}</span></div>
+          <div class="ov-sub">DDRS enabled</div>
+        </article>
+        <article class="ov-card">
+          <div class="ov-label">Failed</div>
+          <div class="ov-value">{failed}<span>cases</span></div>
+          <div class="ov-sub">cap not reached or above the limit</div>
+        </article>
+        <article class="ov-card">
+          <div class="ov-label">Plan</div>
+          <div class="ov-value">{total}<span>cases</span></div>
+          <div class="ov-sub">{escape(str(meta.get('duration_s') or '—'))}s traffic, stability uses the form</div>
+        </article>
       </div>
     </div>
   </header>
+
   <main class="grid">
     <section class="panel span-12">
-      <h2>Shaping results</h2>
+      <div class="panel-head">
+        <div>
+          <h2>Testbed summary</h2>
+          <p class="panel-desc">Firmware is the live /etc/version on each radio.</p>
+        </div>
+      </div>
       <div class="table-scroll">
-        <table class="data-table">
+        <table class="data-table testbed-table">
           <thead>
-            <tr>
-              <th class="left">Case</th>
-              <th class="left">Bandwidth</th>
-              <th>DL cap</th><th>UL cap</th>
-              <th>dllmt</th><th>ullmt</th>
-              <th>Offered DL</th><th>Offered UL</th>
-              <th>Measured DL</th><th>Measured UL</th>
-              <th>Result</th>
-            </tr>
+            <tr><th>Unit</th><th>Role</th><th>Mgmt IP</th><th>FW version</th></tr>
           </thead>
-          <tbody>{''.join(_result_row(row) for row in rows)}</tbody>
+          <tbody>
+            <tr class="row-bts">
+              <td><strong>{_device_chip("BTS", is_bts=True)}</strong></td>
+              <td>Access point</td>
+              <td class="mono">{escape(bts_ip)}</td>
+              <td><span class="fw-pill">{escape(bts_fw)}</span></td>
+            </tr>
+            <tr>
+              <td><strong>{_device_chip("SU1")}</strong></td>
+              <td>Station</td>
+              <td class="mono">{escape(cpe_ip)}</td>
+              <td><span class="fw-pill">{escape(cpe_fw)}</span></td>
+            </tr>
+          </tbody>
         </table>
       </div>
     </section>
-    {charts}
+
+    <section class="panel span-12 chart-panel" id="chartSection">
+      <div class="chart-head">
+        <h2>Throughput over the run</h2>
+        <div class="series-title" id="seriesTitle">Select a case</div>
+        <div class="series-meta" id="seriesMeta">Click a row to plot downlink and uplink against the cap.</div>
+      </div>
+      <div class="chart-wrap">
+        <canvas id="timeSeriesChart"></canvas>
+      </div>
+    </section>
+
+    <section class="panel span-12">
+      <div class="panel-head">
+        <div>
+          <h2>Results</h2>
+          <p class="panel-desc">20 MHz cases, then 40 MHz. Click a row for the live chart.</p>
+        </div>
+      </div>
+      <div class="table-scroll">
+        <table class="data-table" id="iterLog">
+          <thead>
+            <tr>
+              <th>Case</th><th>Title</th><th>BW</th>
+              <th>DL cap</th><th>UL cap</th>
+              <th>Measured DL</th><th>Measured UL</th>
+              <th>Result</th><th>Detail</th>
+            </tr>
+          </thead>
+          <tbody>
+            {''.join(log_rows)}
+          </tbody>
+        </table>
+      </div>
+    </section>
   </main>
+  <script>
+    const seriesData = {json.dumps(series)};
+    let activeKey = {json.dumps(default_key)};
+    const gridColor = 'rgba(148,163,184,0.25)';
+    const chartEl = document.getElementById('timeSeriesChart');
+    const chart = new Chart(chartEl, {{
+      type: 'line',
+      data: {{ labels: [], datasets: [] }},
+      options: {{
+        responsive: true,
+        maintainAspectRatio: false,
+        interaction: {{ mode: 'index', intersect: false }},
+        plugins: {{
+          legend: {{
+            labels: {{ color: '#64748b', font: {{ family: 'Figtree', size: 12, weight: '600' }} }}
+          }},
+          tooltip: {{
+            backgroundColor: '#ffffff',
+            borderColor: '#e2e7ee',
+            borderWidth: 1,
+            titleColor: '#1e293b',
+            bodyColor: '#64748b',
+            titleFont: {{ family: 'Figtree', weight: '700' }},
+            bodyFont: {{ family: 'Figtree' }},
+            padding: 12,
+            cornerRadius: 10
+          }}
+        }},
+        scales: {{
+          x: {{
+            title: {{ display: true, text: 'Seconds', color: '#64748b', font: {{ weight: '600' }} }},
+            ticks: {{ color: '#64748b', font: {{ family: 'Figtree' }} }},
+            grid: {{ color: gridColor }}
+          }},
+          y: {{
+            title: {{ display: true, text: 'Throughput (Mbps)', color: '#64748b', font: {{ weight: '600' }} }},
+            ticks: {{ color: '#64748b' }},
+            grid: {{ color: gridColor }},
+            suggestedMin: 0
+          }}
+        }}
+      }}
+    }});
+
+    function selectCase(key) {{
+      activeKey = String(key);
+      document.querySelectorAll('#iterLog tr.case-row').forEach(el => {{
+        el.classList.toggle('selected', el.dataset.key === activeKey);
+      }});
+      const series = seriesData[activeKey] || {{ labels: [], dl: [], ul: [] }};
+      document.getElementById('seriesTitle').textContent = series.title || 'Select a case';
+      document.getElementById('seriesMeta').textContent = series.detail || 'No detail';
+      const capDl = Number(series.dl_cap || 0);
+      const capUl = Number(series.ul_cap || 0);
+      const labels = series.labels || [];
+      const peak = Math.max(capDl, capUl, 1, ...(series.dl || []), ...(series.ul || []));
+      chart.options.scales.y.min = 0;
+      chart.options.scales.y.max = labels.length ? undefined : peak;
+      chart.data.labels = labels;
+      chart.data.datasets = [
+        {{
+          label: 'Downlink RX',
+          data: series.dl || [],
+          borderColor: '#2563eb',
+          backgroundColor: 'rgba(37,99,235,0.12)',
+          fill: true,
+          tension: 0.2,
+          pointRadius: 2,
+          borderWidth: 2
+        }},
+        {{
+          label: 'Uplink RX',
+          data: series.ul || [],
+          borderColor: '#059669',
+          backgroundColor: 'rgba(5,150,105,0.08)',
+          fill: false,
+          tension: 0.2,
+          pointRadius: 2,
+          borderWidth: 2
+        }},
+        {{
+          label: 'DL cap',
+          data: labels.map(() => capDl),
+          borderColor: '#db2777',
+          borderDash: [6, 4],
+          pointRadius: 0,
+          borderWidth: 1.5,
+          fill: false
+        }},
+        {{
+          label: 'UL cap',
+          data: labels.map(() => capUl),
+          borderColor: '#9a6b2f',
+          borderDash: [2, 4],
+          pointRadius: 0,
+          borderWidth: 1.5,
+          fill: false
+        }}
+      ];
+      chart.update();
+    }}
+
+    document.querySelectorAll('#iterLog tr.case-row').forEach(el => {{
+      el.addEventListener('click', () => selectCase(el.dataset.key));
+    }});
+    if (activeKey) selectCase(activeKey);
+  </script>
 </body>
 </html>
 """
@@ -209,99 +334,80 @@ def write_shaping_report(path: Path, rows: list[dict], meta: dict) -> None:
     print(f"[REPORT] {csv_path}")
 
 
-def _result_row(row: dict) -> str:
-    result = str(row.get("result") or "")
-    pill = "ok" if result == "PASS" else "bad"
-    return (
-        "<tr>"
-        f"<td class='left'>{escape(str(row.get('case_id') or ''))}</td>"
-        f"<td class='left'>{escape(str(row.get('bandwidth') or ''))}</td>"
-        f"<td>{escape(str(row.get('dllmt_mbps') or ''))} Mbps</td>"
-        f"<td>{escape(str(row.get('ullmt_mbps') or ''))} Mbps</td>"
-        f"<td>{escape(str(row.get('uci_dllmt_kbps') or ''))}</td>"
-        f"<td>{escape(str(row.get('uci_ullmt_kbps') or ''))}</td>"
-        f"<td>{escape(str(row.get('offer_dl') or ''))}</td>"
-        f"<td>{escape(str(row.get('offer_ul') or ''))}</td>"
-        f"<td>{escape(str(row.get('measured_dl_mbps') or ''))}</td>"
-        f"<td>{escape(str(row.get('measured_ul_mbps') or ''))}</td>"
-        f"<td><span class='pill {pill}'>{escape(result)}</span></td>"
-        "</tr>"
-    )
+def _ordered_rows(rows: list[dict]) -> list[dict]:
+    ranked = list(enumerate(rows))
+    ranked.sort(key=lambda item: (_bw_rank(str(item[1].get("bandwidth") or "")), item[0]))
+    return [row for _, row in ranked]
 
 
-def _chart_panel(row: dict) -> str:
-    case_id = str(row.get("case_id") or "")
-    title = f"{case_id} {row.get('bandwidth') or ''} {row.get('dllmt_mbps')}/{row.get('ullmt_mbps')}".strip()
-    points = list(row.get("samples") or [])
-    svg = _svg(points, _num(row.get("dllmt_mbps")), _num(row.get("ullmt_mbps")))
-    return (
-        "<section class='panel span-6 chart-panel'>"
-        f"<div class='chart-head'><div class='series-title'>{escape(title)}</div>"
-        "<div class='legend'>"
-        "<span class='legend-item'><span class='swatch' style='background:#2563eb'></span>Downlink</span>"
-        "<span class='legend-item'><span class='swatch' style='background:#059669'></span>Uplink</span>"
-        "<span class='legend-item'><span class='swatch' style='background:#db2777'></span>Cap</span>"
-        "</div></div>"
-        f"<div style='padding:8px 12px 12px'>{svg}</div></section>"
-    )
+def _bw_rank(bandwidth: str) -> int:
+    digits = "".join(ch for ch in bandwidth if ch.isdigit())
+    return {"20": 0, "40": 1, "80": 2, "160": 3}.get(digits, 9)
 
 
-def _svg(points: list[dict], dl_cap: float, ul_cap: float) -> str:
-    if not points:
-        return "<p style='color:#64748b;padding:12px 8px'>No live throughput samples.</p>"
-    peak = max(
-        [dl_cap, ul_cap]
-        + [float(point["dl"]) for point in points]
-        + [float(point["ul"]) for point in points]
-    )
-    ymax = _nice_max(peak)
-    width_start, width_end = 48.0, 844.0
-    y_top, y_bottom = 18.0, 216.0
+def _series_payload(rows: list[dict]) -> tuple[dict, str]:
+    payload: dict[str, dict] = {}
+    default_key = "0" if rows else ""
+    for index, row in enumerate(rows):
+        samples = list(row.get("samples") or [])
+        if samples and default_key == "0" and not (rows[0].get("samples")):
+            default_key = str(index)
+        payload[str(index)] = {
+            "title": f"{row.get('case_id') or ''} {row.get('title') or ''} {row.get('bandwidth') or ''}".strip(),
+            "detail": str(row.get("detail") or "No live samples for this case."),
+            "labels": [str(point.get("t")) for point in samples],
+            "dl": [point.get("dl") for point in samples],
+            "ul": [point.get("ul") for point in samples],
+            "dl_cap": _num(row.get("dllmt_mbps")),
+            "ul_cap": _num(row.get("ullmt_mbps")),
+        }
+    return payload, default_key
 
-    def y_of(value: float) -> float:
-        return y_bottom - (value / ymax) * (y_bottom - y_top) if ymax else y_bottom
 
-    def x_of(index: int) -> float:
-        span = max(len(points) - 1, 1)
-        return width_start + (index / span) * (width_end - width_start)
-
-    grid = []
-    for fraction, label in ((0, "0"), (0.25, None), (0.5, None), (0.75, None), (1, None)):
-        value = ymax * fraction
-        y = y_of(value)
-        text = f"{value:.0f}" if fraction in (0, 0.5, 1) else ""
-        grid.append(f"<line x1='48' y1='{y:.1f}' x2='844' y2='{y:.1f}' stroke='#e2e8f0'/>")
-        if text:
-            grid.append(
-                f"<text x='40' y='{y + 4:.1f}' text-anchor='end' font-size='12' fill='#64748b'>{text}</text>"
+def _log_rows(rows: list[dict]) -> list[str]:
+    counts: dict[str, int] = {}
+    for row in rows:
+        bandwidth = str(row.get("bandwidth") or "—")
+        counts[bandwidth] = counts.get(bandwidth, 0) + 1
+    html: list[str] = []
+    previous = ""
+    for index, row in enumerate(rows):
+        bandwidth = str(row.get("bandwidth") or "—")
+        if bandwidth != previous:
+            tone = _bw_tone(bandwidth)
+            count = counts[bandwidth]
+            html.append(
+                f"<tr class='bw-group-sep bw-tone-{tone}'>"
+                f"<td colspan='9'>{_bw_chip(bandwidth)}"
+                f"<span class='bw-group-meta'>{count} case{'s' if count != 1 else ''}</span></td></tr>"
             )
-    last_t = float(points[-1]["t"])
-    for fraction in (0, 0.5, 1):
-        index = 0 if fraction == 0 else (len(points) - 1 if fraction == 1 else (len(points) - 1) / 2)
-        x = x_of(int(round(index)))
-        label = f"{last_t * fraction:.0f}s"
-        grid.append(
-            f"<text x='{x:.1f}' y='240' text-anchor='middle' font-size='12' fill='#64748b'>{label}</text>"
+            previous = bandwidth
+        result = str(row.get("result") or "")
+        row_cls = "row-pass" if result == "PASS" else "row-fail" if result == "FAIL" else "row-skip"
+        tone = _bw_tone(bandwidth)
+        html.append(
+            f"<tr class='case-row {row_cls} bw-tone-{tone}' data-key='{index}'>"
+            f"<td class='mono'>{escape(str(row.get('case_id') or ''))}</td>"
+            f"<td>{escape(str(row.get('title') or ''))}</td>"
+            f"<td>{_bw_chip(bandwidth)}</td>"
+            f"<td class='mono'>{escape(_mbps(row.get('dllmt_mbps')))}</td>"
+            f"<td class='mono'>{escape(_mbps(row.get('ullmt_mbps')))}</td>"
+            f"<td class='mono'>{escape(_mbps(row.get('measured_dl_mbps')))}</td>"
+            f"<td class='mono'>{escape(_mbps(row.get('measured_ul_mbps')))}</td>"
+            f"<td>{_status_pill(result) if result in {'PASS', 'FAIL', 'SKIP'} else escape(result or '—')}</td>"
+            f"<td class='detail'>{escape(str(row.get('detail') or ''))}</td>"
+            "</tr>"
         )
-    for cap in {dl_cap, ul_cap}:
-        if cap <= 0:
-            continue
-        y = y_of(cap)
-        grid.append(
-            f"<line x1='48' y1='{y:.1f}' x2='844' y2='{y:.1f}' stroke='#db2777' stroke-dasharray='5 4' stroke-width='1.4'/>"
-        )
+    return html
 
-    def poly(key: str, color: str) -> str:
-        coords = " ".join(f"{x_of(i):.1f},{y_of(float(point[key])):.1f}" for i, point in enumerate(points))
-        return f"<polyline fill='none' stroke='{color}' stroke-width='1.8' points='{coords}'/>"
 
-    return (
-        "<svg viewBox='0 0 860 250' width='100%' role='img' aria-label='Throughput Mbps'>"
-        + "".join(grid)
-        + poly("dl", "#2563eb")
-        + poly("ul", "#059669")
-        + "</svg>"
-    )
+def _mbps(value: object) -> str:
+    text = str(value or "").strip()
+    if not text:
+        return "—"
+    if text.endswith("Mbps"):
+        return text
+    return f"{text} Mbps"
 
 
 def _elapsed_seconds(stamps: list[str]) -> list[float]:
@@ -327,17 +433,3 @@ def _num(value: object) -> float:
         return float(value or 0)
     except (TypeError, ValueError):
         return 0.0
-
-
-def _nice_max(peak: float) -> float:
-    if peak <= 10:
-        return 10
-    if peak <= 25:
-        return 25
-    if peak <= 50:
-        return 50
-    if peak <= 100:
-        return 100
-    if peak <= 200:
-        return 200
-    return float(int((peak + 49) // 50 * 50))
