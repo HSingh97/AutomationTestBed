@@ -100,8 +100,8 @@ pipeline {
         booleanParam(name: 'LINK_CLOSED', defaultValue: true, description: '2 — Link up, webpage closed')
         booleanParam(name: 'NO_LINK_OPEN', defaultValue: true, description: '3 — No link, webpage open')
         booleanParam(name: 'LINK_OPEN', defaultValue: true, description: '4 — Link up, webpage open')
-        booleanParam(name: 'THROUGHPUT', defaultValue: false, description: '5 — Link up, webpage open, throughput')
-        booleanParam(name: 'THROUGHPUT_CLOSED', defaultValue: false, description: '6 — Link up, webpage closed, throughput')
+        booleanParam(name: 'THROUGHPUT', defaultValue: false, description: '5 — Link up, webpage open, TRex 80+80')
+        booleanParam(name: 'THROUGHPUT_CLOSED', defaultValue: false, description: '6 — Link up, webpage closed, TRex 80+80')
     }
 
     stages {
@@ -176,6 +176,8 @@ pipeline {
                         cmd.append(" --bts '${btsIp}'")
                     }
                     cmd.append(" --cpe '${cpeIp}'")
+                    cmd.append(" --stand '${TARGET_STAND}'")
+                    cmd.append(" --trex-server '192.168.1.2'")
                     cases.each { item ->
                         cmd.append(" --case ${item}")
                     }

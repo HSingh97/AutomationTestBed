@@ -32,6 +32,7 @@ from utils.regression_cpu_flows import (
     CpuMonitorConfig,
     ensure_link,
     order_cases,
+    release_cpu_trex,
     require_bts_reachable,
     run_cpu_case,
     write_cpu_report,
@@ -77,6 +78,8 @@ def main() -> int:
     )
     parser.add_argument("--bts", default="192.168.3.20")
     parser.add_argument("--cpe", default="192.168.3.21")
+    parser.add_argument("--stand", default="test-qa-lab-01")
+    parser.add_argument("--trex-server", default="192.168.1.2")
     parser.add_argument("--lab", default="qa-lab-01@10.0.150.116")
     parser.add_argument("--lab-password", default="senao1234#")
     parser.add_argument("--device-password", default="Sen@0ubRNwk$")
@@ -109,6 +112,8 @@ def main() -> int:
         duration_s=args.duration,
         poll_s=args.poll,
         settle_s=args.settle,
+        stand=args.stand,
+        trex_server=args.trex_server,
     )
     try:
         require_bts_reachable(cfg)
@@ -137,6 +142,11 @@ def main() -> int:
             last = index == len(cases) - 1
             results.append(run_cpu_case(cfg, case, restore_after=last))
     finally:
+        if any(case.throughput for case in cases):
+            try:
+                release_cpu_trex(cfg)
+            except Exception as exc:
+                print(f"[cpu] stop TRex failed: {exc}", flush=True)
         if cfg.manage_link:
             try:
                 ensure_link(cfg)

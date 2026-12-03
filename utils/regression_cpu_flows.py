@@ -36,13 +36,10 @@ from utils.grafana_matrix_report import _REPORT_CSS, _device_chip, _status_pill
 from utils.senao_branding import senao_logo_src
 
 NOLINK_SSID = "UBR_CPU_NOLINK"
-IPERF_PORT = 5210
-IPERF_UL_PORT = 5211
-IPERF_DL_MBPS = 100
-IPERF_UL_MBPS = 100
+TREX_DL_MBPS = 80
+TREX_UL_MBPS = 80
 _UCI_SSID_RE = re.compile(r"^(wireless\.\S+?)\.ssid='([^']*)'")
 _UCI_KEY_RE = re.compile(r"^wireless\.[A-Za-z0-9_@\[\].-]+$")
-_IPERF_RATE_RE = re.compile(r"([\d.]+)\s+([KMG])bits/sec", re.I)
 
 
 @dataclass
@@ -61,6 +58,9 @@ class CpuMonitorConfig:
     wlan_iface: str = "ath1"
     restore_ssid: str = ""
     ssid_key: str = ""
+    stand: str = "test-qa-lab-01"
+    trex_server: str = "192.168.1.2"
+    trex_script_deployed: bool = False
     repo_root: Path = field(default_factory=lambda: Path(__file__).resolve().parent.parent)
 
 
@@ -291,39 +291,6 @@ def read_station_count(cfg: CpuMonitorConfig) -> int:
     return int(numbers[-1])
 
 
-def _mbps_from_iperf(raw: str) -> float | None:
-    """Latest iperf interval, converted to Mbps."""
-    found: float | None = None
-    for line in raw.splitlines():
-        match = _IPERF_RATE_RE.search(line)
-        if not match:
-            continue
-        number = float(match.group(1))
-        scale = {"K": 0.001, "M": 1.0, "G": 1000.0}[match.group(2).upper()]
-        found = number * scale
-    return found
-
-
-def read_throughput_mbps(cfg: CpuMonitorConfig) -> tuple[float | None, float | None]:
-    """Downlink and uplink from the latest iperf interval on each sender."""
-    try:
-        dl_raw = ssh_device(
-            cfg,
-            cfg.bts_ip,
-            "tail -n 8 /tmp/reg_cpu_iperf.log 2>/dev/null || true",
-            timeout_s=20,
-        )
-        ul_raw = ssh_device(
-            cfg,
-            cfg.cpe_ip,
-            "tail -n 8 /tmp/reg_cpu_iperf_ul.log 2>/dev/null || true",
-            timeout_s=20,
-        )
-    except (RuntimeError, subprocess.TimeoutExpired):
-        return None, None
-    return _mbps_from_iperf(dl_raw), _mbps_from_iperf(ul_raw)
-
-
 def _mbps_text(value: float | None) -> str:
     return "—" if value is None else f"{value:.1f}"
 
@@ -332,12 +299,8 @@ def poll_cpu_mem(
     cfg: CpuMonitorConfig,
     *,
     settle_s: int | None = None,
-    throughput: bool = False,
 ) -> list[CpuSample]:
-    """One SNMP sample every poll_s across duration_s, after settle_s is left unrecorded.
-
-    Throughput cases also record the latest downlink and uplink Mbps at each sample.
-    """
+    """One SNMP sample every poll_s across duration_s, after settle_s is left unrecorded."""
     poll = max(1, int(cfg.poll_s))
     duration = max(poll, int(cfg.duration_s))
     settle = max(0, int(cfg.settle_s if settle_s is None else settle_s))
@@ -350,7 +313,6 @@ def poll_cpu_mem(
     for index in range(points):
         elapsed = time.monotonic() - t0
         cpu, mem_pct, mem_mb, mem_total = read_cpu_mem(cfg)
-        dl_mbps, ul_mbps = read_throughput_mbps(cfg) if throughput else (None, None)
         samples.append(
             CpuSample(
                 t_s=max(0, int(round(elapsed))),
@@ -358,16 +320,11 @@ def poll_cpu_mem(
                 mem_used_pct=mem_pct,
                 mem_used_mb=mem_mb,
                 mem_total_mb=mem_total,
-                dl_mbps=dl_mbps,
-                ul_mbps=ul_mbps,
             )
         )
-        traffic = ""
-        if throughput:
-            traffic = f" dl={_mbps_text(dl_mbps)}Mbps ul={_mbps_text(ul_mbps)}Mbps"
         print(
             f"  t={samples[-1].t_s}s cpu={samples[-1].cpu_pct}% "
-            f"mem={samples[-1].mem_used_pct}%{traffic}",
+            f"mem={samples[-1].mem_used_pct}%",
             flush=True,
         )
         if index + 1 < points:
@@ -628,124 +585,150 @@ class WebPage:
             raise RuntimeError(f"SSH tunnel to LuCI failed: {err}")
 
 
-def _iperf_bitrate_line(raw: str) -> str:
-    for line in reversed(raw.splitlines()):
-        if "sender" in line or "receiver" in line or "Mbits" in line or "Gbits" in line:
-            return line.strip()
-    lines = [line.strip() for line in raw.splitlines() if line.strip()]
-    return lines[-1] if lines else ""
+def _latest_trex_rates(text: str) -> tuple[float | None, float | None]:
+    from traffic.trex_runner import parse_trex_client_output
+
+    parsed = parse_trex_client_output(text or "")
+    live = parsed.get("live_samples") or []
+    if not live:
+        return None, None
+    last = live[-1]
+    return float(last["downlink"]["rx_mbps"]), float(last["uplink"]["rx_mbps"])
 
 
-def start_throughput(cfg: CpuMonitorConfig) -> None:
-    """Offer about 100 Mbps downlink and 100 Mbps uplink for the whole capture."""
-    seconds = int(cfg.duration_s) + int(cfg.settle_s) + 30
-    cpe_has = ssh_device(cfg, cfg.cpe_ip, "command -v iperf3 || true", timeout_s=20)
-    bts_has = ssh_device(cfg, cfg.bts_ip, "command -v iperf3 || true", timeout_s=20)
-    if "iperf3" not in cpe_has or "iperf3" not in bts_has:
-        raise RuntimeError("iperf3 is not installed on both the BTS and the CPE")
+def _trex_endpoint(cfg: CpuMonitorConfig) -> dict[str, object]:
+    """Same TRex host and QinQ tags the shaping job uses for this stand."""
+    from config.defaults import TRAFFIC_DEFAULTS
+    from utils.bench_config import profile_for_stand
+    from utils.profile_manager import load_profile_bundle
+    from utils.vlan_uci import qinq_tags_from_profile
+
+    bundle = load_profile_bundle(
+        profile_name=profile_for_stand(cfg.stand),
+        local_ip=cfg.bts_ip,
+        remote_ip=cfg.cpe_ip or None,
+    )
+    trex_cfg = dict((bundle.active.get("traffic") or {}).get("trex") or {})
+    defaults = TRAFFIC_DEFAULTS["trex"]
+    testbed = dict(bundle.active.get("testbed") or {})
+    svlan, cvlan = qinq_tags_from_profile(testbed)
+    return {
+        "server": cfg.trex_server,
+        "user": str(trex_cfg.get("user") or defaults["user"]),
+        "password": str(trex_cfg.get("password") or defaults["password"]),
+        "directory": str(trex_cfg.get("directory") or defaults["directory"]),
+        "pythonpath": str(trex_cfg.get("pythonpath") or defaults["pythonpath"]),
+        "client_script": str(trex_cfg.get("client_script") or defaults["client_script"]),
+        "ports": str(trex_cfg.get("ports") or defaults["ports"]),
+        "cores": int(trex_cfg.get("server_cores") or 1),
+        "startup_s": int(trex_cfg.get("server_startup_s") or 25),
+        "testbed": testbed,
+        "svlan": svlan,
+        "cvlan": cvlan,
+    }
+
+
+def capture_with_trex(cfg: CpuMonitorConfig, *, settle_s: int) -> tuple[list[CpuSample], str]:
+    """Run one TRex pass at 80 Mbps each way and sample CPU while it flows.
+
+    Both throughput cases call this with the same rates. The TRex server stays up
+    for the next case. The client exits when the capture duration ends.
+    """
+    from traffic.trex_runner import run_trex_stats_check
+
+    endpoint = _trex_endpoint(cfg)
+    poll = max(1, int(cfg.poll_s))
+    capture_s = max(poll, int(cfg.duration_s))
+    settle = max(0, int(settle_s))
+    samples: list[CpuSample] = []
+    next_due = float(settle)
     print(
-        f"[cpu] throughput DL {IPERF_DL_MBPS} Mbps BTS→CPE, "
-        f"UL {IPERF_UL_MBPS} Mbps CPE→BTS",
+        f"[cpu] TRex {endpoint['server']} DL {TREX_DL_MBPS} Mbps UL {TREX_UL_MBPS} Mbps "
+        f"for {capture_s}s",
         flush=True,
     )
-    ssh_device(
-        cfg,
-        cfg.cpe_ip,
-            f"(trap '' HUP; iperf3 -s -p {IPERF_PORT} -i 1 --forceflush) "
-            ">/tmp/reg_cpu_iperf_s.log 2>&1 & echo STARTED",
-        timeout_s=20,
-    )
-    ssh_device(
-        cfg,
-        cfg.bts_ip,
-        (
-            f"(trap '' HUP; iperf3 -s -p {IPERF_UL_PORT} -i 1 --forceflush) "
-            ">/tmp/reg_cpu_iperf_ul_s.log 2>&1 & echo STARTED"
-        ),
-        timeout_s=20,
-    )
-    ssh_device(
-        cfg,
-        cfg.bts_ip,
-        (
-            f"(trap '' HUP; iperf3 -c {cfg.cpe_ip} -p {IPERF_PORT} -b {IPERF_DL_MBPS}M "
-            f"-i 1 -t {seconds} --forceflush) >/tmp/reg_cpu_iperf.log 2>&1 & echo STARTED"
-        ),
-        timeout_s=20,
-    )
-    ssh_device(
-        cfg,
-        cfg.cpe_ip,
-        (
-            f"(trap '' HUP; iperf3 -c {cfg.bts_ip} -p {IPERF_UL_PORT} -b {IPERF_UL_MBPS}M "
-            f"-i 1 -t {seconds} --forceflush) >/tmp/reg_cpu_iperf_ul.log 2>&1 & echo STARTED"
-        ),
-        timeout_s=20,
-    )
-    dl_log = ""
-    ul_log = ""
-    deadline = time.monotonic() + 25
-    while time.monotonic() < deadline:
-        time.sleep(3)
-        dl_log = ssh_device(
-            cfg, cfg.bts_ip, "tail -n 30 /tmp/reg_cpu_iperf.log 2>/dev/null || true", timeout_s=20
-        )
-        ul_log = ssh_device(
-            cfg, cfg.cpe_ip, "tail -n 30 /tmp/reg_cpu_iperf_ul.log 2>/dev/null || true", timeout_s=20
-        )
-        dl_up = "Mbits" in dl_log or "Gbits" in dl_log
-        ul_up = "Mbits" in ul_log or "Gbits" in ul_log
-        if dl_up and ul_up:
-            print("[cpu] throughput is passing in both directions", flush=True)
+
+    def on_progress(elapsed: float, text: str) -> None:
+        nonlocal next_due
+        if elapsed + 0.2 < next_due:
             return
-    raise RuntimeError(
-        "throughput did not start in both directions: "
-        f"DL {dl_log.strip()[:180]} UL {ul_log.strip()[:180]}"
+        try:
+            cpu, mem_pct, mem_mb, mem_total = read_cpu_mem(cfg)
+            dl_mbps, ul_mbps = _latest_trex_rates(text)
+        except Exception as exc:
+            print(f"[cpu] sample failed: {exc}", flush=True)
+            return
+        sample = CpuSample(
+            t_s=max(0, int(round(elapsed - settle))),
+            cpu_pct=cpu,
+            mem_used_pct=mem_pct,
+            mem_used_mb=mem_mb,
+            mem_total_mb=mem_total,
+            dl_mbps=dl_mbps,
+            ul_mbps=ul_mbps,
+        )
+        samples.append(sample)
+        next_due += poll
+        print(
+            f"  t={sample.t_s}s cpu={sample.cpu_pct}% mem={sample.mem_used_pct}% "
+            f"dl={_mbps_text(dl_mbps)}Mbps ul={_mbps_text(ul_mbps)}Mbps",
+            flush=True,
+        )
+
+    result = run_trex_stats_check(
+        trex_server=str(endpoint["server"]),
+        duration_s=settle + capture_s,
+        trex_user=str(endpoint["user"]),
+        trex_password=str(endpoint["password"]),
+        trex_dir=str(endpoint["directory"]),
+        trex_pythonpath=str(endpoint["pythonpath"]),
+        trex_client_script=str(endpoint["client_script"]),
+        trex_ports=str(endpoint["ports"]),
+        trex_server_cores=int(endpoint["cores"]),
+        trex_server_startup_s=int(endpoint["startup_s"]),
+        trex_su_count=1,
+        trex_dl_bw=f"{TREX_DL_MBPS}M",
+        trex_ul_bw=f"{TREX_UL_MBPS}M",
+        trex_packet_size=1500,
+        trex_direction="bidi",
+        trex_protocol="udp",
+        trex_svlan=endpoint["svlan"],
+        trex_cvlan=endpoint["cvlan"],
+        trex_qinq_enabled=endpoint["svlan"] is not None and endpoint["cvlan"] is not None,
+        profile_tb=endpoint["testbed"],
+        dut_sample_interval_s=poll,
+        deploy_client_script=not cfg.trex_script_deployed,
+        restart_only_if_down=True,
+        on_progress=on_progress,
     )
+    cfg.trex_script_deployed = True
+    validation = dict(result.get("validation") or {})
+    if not validation.get("passed"):
+        raise RuntimeError(str(validation.get("reason") or "TRex throughput failed"))
+    if not samples:
+        raise RuntimeError("TRex capture recorded no CPU samples")
+    if not any(row.dl_mbps is not None or row.ul_mbps is not None for row in samples):
+        raise RuntimeError("TRex produced no downlink or uplink samples")
+    dl_vals = [row.dl_mbps for row in samples if row.dl_mbps is not None]
+    ul_vals = [row.ul_mbps for row in samples if row.ul_mbps is not None]
+    note = (
+        f"TRex DL {TREX_DL_MBPS}M UL {TREX_UL_MBPS}M"
+        f" measured DL {_avg(dl_vals):.1f} UL {_avg(ul_vals):.1f}"
+    )
+    return samples, note
 
 
-def stop_throughput(cfg: CpuMonitorConfig) -> None:
-    ssh_device(
-        cfg,
-        cfg.bts_ip,
-        (
-            f"pkill -f '[i]perf3 -c {cfg.cpe_ip}' >/dev/null 2>&1 || true; "
-            f"pkill -f '[i]perf3 -s -p {IPERF_UL_PORT}' >/dev/null 2>&1 || true; echo STOPPED"
-        ),
-        timeout_s=20,
-    )
-    ssh_device(
-        cfg,
-        cfg.cpe_ip,
-        (
-            f"pkill -f '[i]perf3 -c {cfg.bts_ip}' >/dev/null 2>&1 || true; "
-            f"pkill -f '[i]perf3 -s -p {IPERF_PORT}' >/dev/null 2>&1 || true; echo STOPPED"
-        ),
-        timeout_s=20,
-    )
+def release_cpu_trex(cfg: CpuMonitorConfig) -> None:
+    """Stop the TRex server kept up across the throughput cases."""
+    from traffic.trex_runner import release_kept_trex_servers, stop_remote_trex_servers
 
-
-def iperf_summary(cfg: CpuMonitorConfig) -> str:
-    dl_raw = ssh_device(
-        cfg,
-        cfg.bts_ip,
-        "tail -n 40 /tmp/reg_cpu_iperf.log 2>/dev/null || true",
-        timeout_s=20,
+    endpoint = _trex_endpoint(cfg)
+    release_kept_trex_servers()
+    stop_remote_trex_servers(
+        [str(endpoint["server"])],
+        trex_user=str(endpoint["user"]),
+        trex_password=str(endpoint["password"]),
     )
-    ul_raw = ssh_device(
-        cfg,
-        cfg.cpe_ip,
-        "tail -n 40 /tmp/reg_cpu_iperf_ul.log 2>/dev/null || true",
-        timeout_s=20,
-    )
-    dl_line = _iperf_bitrate_line(dl_raw)
-    ul_line = _iperf_bitrate_line(ul_raw)
-    parts = []
-    if dl_line:
-        parts.append(f"DL {IPERF_DL_MBPS}M: {dl_line}")
-    if ul_line:
-        parts.append(f"UL {IPERF_UL_MBPS}M: {ul_line}")
-    return " | ".join(parts)
 
 
 def _check_link_state(case: CpuCase, stations: int) -> None:
@@ -777,7 +760,6 @@ def run_cpu_case(
     )
     started = datetime.now().isoformat(timespec="seconds")
     web: WebPage | None = None
-    traffic = False
     samples: list[CpuSample] = []
     note = ""
     stations: int | None = None
@@ -793,25 +775,19 @@ def run_cpu_case(
         if case.webpage_open:
             web = WebPage(cfg)
             web.open()
-        if case.throughput:
-            traffic = True
-            start_throughput(cfg)
         # The long wait follows an SSID change. The next case in the same
         # group keeps that SSID and starts recording.
         settle_s = cfg.settle_s if changed or not cfg.manage_link else 0
         if cfg.manage_link and not changed:
             print("[cpu] SSID unchanged, capture starts without another wait", flush=True)
-        samples = poll_cpu_mem(cfg, settle_s=settle_s, throughput=case.throughput)
+        if case.throughput:
+            samples, note = capture_with_trex(cfg, settle_s=settle_s)
+        else:
+            samples = poll_cpu_mem(cfg, settle_s=settle_s)
         stations = read_station_count(cfg)
         print(f"[cpu] stations {stations}", flush=True)
         if cfg.manage_link:
             _check_link_state(case, stations)
-        if traffic:
-            note = iperf_summary(cfg)
-            if "Mbits" not in note and "Gbits" not in note:
-                raise RuntimeError(
-                    f"{case.case_id} scenario {case.scenario}: throughput log has no bitrate"
-                )
         return CpuCaseResult(
             case=case,
             samples=samples,
@@ -829,11 +805,6 @@ def run_cpu_case(
             stations=stations,
         )
     finally:
-        if traffic:
-            try:
-                stop_throughput(cfg)
-            except Exception as exc:
-                print(f"[cpu] stop throughput: {exc}", flush=True)
         if web is not None:
             web.close()
         if restore_after and cfg.manage_link:
@@ -1011,7 +982,7 @@ def _tput_svg(samples: list[CpuSample]) -> str:
     plot_h = height - top - bottom
     max_t = max(row.t_s for row in rows) or 1
     observed = [value for row in rows for value in (row.dl_mbps, row.ul_mbps) if value is not None]
-    max_rate = max(100.0, max(observed) if observed else 100.0)
+    max_rate = max(float(TREX_DL_MBPS), max(observed) if observed else float(TREX_DL_MBPS))
 
     def x_of(t_s: int) -> float:
         return left + (t_s / max_t) * plot_w
@@ -1027,7 +998,7 @@ def _tput_svg(samples: list[CpuSample]) -> str:
             f"<text x='{left - 8}' y='{y + 4:.1f}' text-anchor='end' font-size='16' fill='#64748b'>"
             f"{mbps:.0f}</text>"
         )
-    target_y = y_of(100.0)
+    target_y = y_of(float(TREX_DL_MBPS))
     grid.append(
         f"<line x1='{left}' y1='{target_y:.1f}' x2='{width - right}' y2='{target_y:.1f}' "
         "stroke='#94a3b8' stroke-dasharray='4 4'/>"
@@ -1061,7 +1032,7 @@ def _tput_svg(samples: list[CpuSample]) -> str:
         "<span class='legend-item'><span class='swatch' style='background:#d97706'></span>"
         "<span>Uplink</span></span>"
         "<span class='legend-item'><span class='swatch' style='background:#94a3b8'></span>"
-        "<span>100 Mbps target</span></span>"
+        f"<span>{TREX_DL_MBPS} Mbps target</span></span>"
         "</div></div>"
     )
 

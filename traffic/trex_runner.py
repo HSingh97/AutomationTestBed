@@ -1224,6 +1224,7 @@ def run_trex_stats_check(
     restart_only_if_down: bool = False,
     deploy_client_script: bool = False,
     on_elapsed: Callable[[float], None] | None = None,
+    on_progress: Callable[[float, str], None] | None = None,
 ) -> dict[str, object]:
     server_process = None
     server_collector: _OutputCollector | None = None
@@ -1462,6 +1463,8 @@ def run_trex_stats_check(
             now = time.time()
             if on_elapsed is not None:
                 on_elapsed(now - trex_started)
+            if on_progress is not None:
+                on_progress(now - trex_started, client_collector.text())
             if now - last_progress_log >= 10:
                 elapsed = int(now - trex_started)
                 print(f"[TRex] Throughput running... {elapsed}s elapsed (client still active)")
