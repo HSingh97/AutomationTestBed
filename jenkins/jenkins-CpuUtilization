@@ -29,6 +29,9 @@ def selectedCases(boolean failIfEmpty = true) {
     if (params.THROUGHPUT) {
         selected << '5'
     }
+    if (params.THROUGHPUT_CLOSED) {
+        selected << '6'
+    }
     if (!(params['CPE IP'] ?: '').trim()) {
         selected = selected.findAll { it in ['1', '3'] }
     }
@@ -98,6 +101,7 @@ pipeline {
         booleanParam(name: 'NO_LINK_OPEN', defaultValue: true, description: '3 — No link, webpage open')
         booleanParam(name: 'LINK_OPEN', defaultValue: true, description: '4 — Link up, webpage open')
         booleanParam(name: 'THROUGHPUT', defaultValue: false, description: '5 — Link up, webpage open, throughput')
+        booleanParam(name: 'THROUGHPUT_CLOSED', defaultValue: false, description: '6 — Link up, webpage closed, throughput')
     }
 
     stages {
@@ -164,7 +168,7 @@ pipeline {
 
                     sh 'rm -rf reports/artifacts/CPU_Report_* Senao_CPU_Utilization_*.html Senao_CPU_Utilization_*.csv || true'
 
-                    def cmd = new StringBuilder('PYTHONPATH=. venv/bin/python scripts/regression_cpu_monitor.py')
+                    def cmd = new StringBuilder('PYTHONPATH=. PYTHONUNBUFFERED=1 venv/bin/python -u scripts/regression_cpu_monitor.py')
                     cmd.append(" --duration ${minutes * 60}")
                     cmd.append(" --settle ${settle}")
                     cmd.append(" --poll ${poll}")

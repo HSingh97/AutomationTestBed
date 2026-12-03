@@ -24,6 +24,7 @@ LINK_CLOSED="${LINK_CLOSED:-true}"
 NO_LINK_OPEN="${NO_LINK_OPEN:-true}"
 LINK_OPEN="${LINK_OPEN:-true}"
 THROUGHPUT="${THROUGHPUT:-false}"
+THROUGHPUT_CLOSED="${THROUGHPUT_CLOSED:-false}"
 WAIT="${WAIT:-false}"
 POLL_SECONDS="${POLL_SECONDS:-20}"
 
@@ -42,7 +43,8 @@ Options:
   --link-closed BOOL       Case 2 (default: true)
   --no-link-open BOOL      Case 3 (default: true)
   --link-open BOOL         Case 4 (default: true)
-  --throughput BOOL        Case 5 (default: false)
+  --throughput BOOL        Case 5, webpage open (default: false)
+  --throughput-closed BOOL Case 6, webpage closed (default: false)
   --wait                   Poll until the build completes
   -h, --help               Show help
 EOF
@@ -61,6 +63,7 @@ while [[ $# -gt 0 ]]; do
     --no-link-open) NO_LINK_OPEN="$2"; shift 2 ;;
     --link-open) LINK_OPEN="$2"; shift 2 ;;
     --throughput) THROUGHPUT="$2"; shift 2 ;;
+    --throughput-closed) THROUGHPUT_CLOSED="$2"; shift 2 ;;
     --wait) WAIT=true; shift ;;
     -h|--help) usage; exit 0 ;;
     --) shift; break ;;
@@ -94,6 +97,7 @@ POST_DATA=(
   --data-urlencode "NO_LINK_OPEN=${NO_LINK_OPEN}"
   --data-urlencode "LINK_OPEN=${LINK_OPEN}"
   --data-urlencode "THROUGHPUT=${THROUGHPUT}"
+  --data-urlencode "THROUGHPUT_CLOSED=${THROUGHPUT_CLOSED}"
 )
 
 echo "[jenkins] Triggering CPU Utilization on stand=${TARGET_STAND}"

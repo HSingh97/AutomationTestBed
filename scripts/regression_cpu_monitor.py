@@ -7,6 +7,7 @@ REG_04 runs every no-link case before any link case:
   2  link up, webpage closed
   4  link up, webpage open
   5  link up, webpage open, throughput passing
+  6  link up, webpage closed, throughput passing
 
 Example:
   python3 scripts/regression_cpu_monitor.py --duration 60
@@ -21,6 +22,10 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from utils.flush_stdio import enable_flush
+
+enable_flush()
 
 from utils.regression_cpu_flows import (
     CASES,
@@ -54,7 +59,7 @@ def _select(names: list[str]) -> list:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="BTS CPU/memory regression (5 cases)")
+    parser = argparse.ArgumentParser(description="BTS CPU/memory regression (6 cases)")
     parser.add_argument("--duration", type=int, default=60, help="Seconds to sample each case")
     parser.add_argument("--poll", type=int, default=5, help="Seconds between SNMP samples")
     parser.add_argument(
@@ -68,7 +73,7 @@ def main() -> int:
         "--case",
         action="append",
         default=[],
-        help="REG_04 scenario 1..5 (repeatable). Default: all five",
+        help="REG_04 scenario 1..6 (repeatable). Default: all six",
     )
     parser.add_argument("--bts", default="192.168.3.20")
     parser.add_argument("--cpe", default="192.168.3.21")

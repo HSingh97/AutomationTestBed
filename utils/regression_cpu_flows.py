@@ -1,6 +1,6 @@
 """CPU and memory regression samples.
 
-Five cases, polled every 5 seconds for a configurable duration.
+Six cases, polled every 5 seconds for a configurable duration.
 CPU is the radio's sysInfoCPUUsage (the same value as /tmp/cpu_usage).
 Memory is UCD-SNMP real RAM. Station count still uses wlanconfig; this
 agent's SNMP tree has no SU table. SNMP, SSH, and the LuCI tunnel run on
@@ -11,6 +11,7 @@ this host. The BTS must be reachable here; there is no jump through another PC.
 3. No station, web page open
 4. Station associated, web page open
 5. Station associated, web page open, throughput running
+6. Station associated, web page closed, throughput running
 
 The link is dropped by moving the BTS SSID off the CPE's SSID and restored
 afterwards. The radio is not taken down with ``wifi down``. No-link cases
@@ -36,6 +37,9 @@ from utils.senao_branding import senao_logo_src
 
 NOLINK_SSID = "UBR_CPU_NOLINK"
 IPERF_PORT = 5210
+IPERF_UL_PORT = 5211
+IPERF_DL_MBPS = 100
+IPERF_UL_MBPS = 100
 _UCI_SSID_RE = re.compile(r"^(wireless\.\S+?)\.ssid='([^']*)'")
 _UCI_KEY_RE = re.compile(r"^wireless\.[A-Za-z0-9_@\[\].-]+$")
 
@@ -77,6 +81,7 @@ CASES: tuple[CpuCase, ...] = (
     CpuCase("REG_04", "3", "No link, webpage open", False, True, False),
     CpuCase("REG_04", "4", "Link up, webpage open", True, True, False),
     CpuCase("REG_04", "5", "Link up, webpage open, throughput", True, True, True),
+    CpuCase("REG_04", "6", "Link up, webpage closed, throughput", True, False, True),
 )
 
 
@@ -573,12 +578,26 @@ class WebPage:
             raise RuntimeError(f"SSH tunnel to LuCI failed: {err}")
 
 
+def _iperf_bitrate_line(raw: str) -> str:
+    for line in reversed(raw.splitlines()):
+        if "sender" in line or "receiver" in line or "Mbits" in line or "Gbits" in line:
+            return line.strip()
+    lines = [line.strip() for line in raw.splitlines() if line.strip()]
+    return lines[-1] if lines else ""
+
+
 def start_throughput(cfg: CpuMonitorConfig) -> None:
+    """Offer about 100 Mbps downlink and 100 Mbps uplink for the whole capture."""
     seconds = int(cfg.duration_s) + int(cfg.settle_s) + 30
     cpe_has = ssh_device(cfg, cfg.cpe_ip, "command -v iperf3 || true", timeout_s=20)
     bts_has = ssh_device(cfg, cfg.bts_ip, "command -v iperf3 || true", timeout_s=20)
     if "iperf3" not in cpe_has or "iperf3" not in bts_has:
         raise RuntimeError("iperf3 is not installed on both the BTS and the CPE")
+    print(
+        f"[cpu] throughput DL {IPERF_DL_MBPS} Mbps BTS→CPE, "
+        f"UL {IPERF_UL_MBPS} Mbps CPE→BTS",
+        flush=True,
+    )
     ssh_device(
         cfg,
         cfg.cpe_ip,
@@ -589,50 +608,93 @@ def start_throughput(cfg: CpuMonitorConfig) -> None:
         cfg,
         cfg.bts_ip,
         (
-            f"(trap '' HUP; iperf3 -c {cfg.cpe_ip} -p {IPERF_PORT} -t {seconds}) "
-            f">/tmp/reg_cpu_iperf.log 2>&1 & echo STARTED"
+            f"(trap '' HUP; iperf3 -s -p {IPERF_UL_PORT}) "
+            ">/tmp/reg_cpu_iperf_ul_s.log 2>&1 & echo STARTED"
         ),
         timeout_s=20,
     )
-    log = ""
+    ssh_device(
+        cfg,
+        cfg.bts_ip,
+        (
+            f"(trap '' HUP; iperf3 -c {cfg.cpe_ip} -p {IPERF_PORT} -b {IPERF_DL_MBPS}M -t {seconds}) "
+            ">/tmp/reg_cpu_iperf.log 2>&1 & echo STARTED"
+        ),
+        timeout_s=20,
+    )
+    ssh_device(
+        cfg,
+        cfg.cpe_ip,
+        (
+            f"(trap '' HUP; iperf3 -c {cfg.bts_ip} -p {IPERF_UL_PORT} -b {IPERF_UL_MBPS}M -t {seconds}) "
+            ">/tmp/reg_cpu_iperf_ul.log 2>&1 & echo STARTED"
+        ),
+        timeout_s=20,
+    )
+    dl_log = ""
+    ul_log = ""
     deadline = time.monotonic() + 25
     while time.monotonic() < deadline:
         time.sleep(3)
-        log = ssh_device(
+        dl_log = ssh_device(
             cfg, cfg.bts_ip, "tail -n 30 /tmp/reg_cpu_iperf.log 2>/dev/null || true", timeout_s=20
         )
-        if "Mbits" in log or "Gbits" in log:
-            print("[cpu] throughput is passing", flush=True)
+        ul_log = ssh_device(
+            cfg, cfg.cpe_ip, "tail -n 30 /tmp/reg_cpu_iperf_ul.log 2>/dev/null || true", timeout_s=20
+        )
+        dl_up = "Mbits" in dl_log or "Gbits" in dl_log
+        ul_up = "Mbits" in ul_log or "Gbits" in ul_log
+        if dl_up and ul_up:
+            print("[cpu] throughput is passing in both directions", flush=True)
             return
-    raise RuntimeError(f"throughput did not start: {log.strip()[:300]}")
+    raise RuntimeError(
+        "throughput did not start in both directions: "
+        f"DL {dl_log.strip()[:180]} UL {ul_log.strip()[:180]}"
+    )
 
 
 def stop_throughput(cfg: CpuMonitorConfig) -> None:
     ssh_device(
         cfg,
         cfg.bts_ip,
-        f"pkill -f '[i]perf3 -c {cfg.cpe_ip}' >/dev/null 2>&1 || true; echo STOPPED",
+        (
+            f"pkill -f '[i]perf3 -c {cfg.cpe_ip}' >/dev/null 2>&1 || true; "
+            f"pkill -f '[i]perf3 -s -p {IPERF_UL_PORT}' >/dev/null 2>&1 || true; echo STOPPED"
+        ),
         timeout_s=20,
     )
     ssh_device(
         cfg,
         cfg.cpe_ip,
-        f"pkill -f '[i]perf3 -s -p {IPERF_PORT}' >/dev/null 2>&1 || true; echo STOPPED",
+        (
+            f"pkill -f '[i]perf3 -c {cfg.bts_ip}' >/dev/null 2>&1 || true; "
+            f"pkill -f '[i]perf3 -s -p {IPERF_PORT}' >/dev/null 2>&1 || true; echo STOPPED"
+        ),
         timeout_s=20,
     )
 
 
 def iperf_summary(cfg: CpuMonitorConfig) -> str:
-    raw = ssh_device(
+    dl_raw = ssh_device(
         cfg,
         cfg.bts_ip,
         "tail -n 40 /tmp/reg_cpu_iperf.log 2>/dev/null || true",
         timeout_s=20,
     )
-    for line in reversed(raw.splitlines()):
-        if "sender" in line or "receiver" in line or "Mbits" in line:
-            return line.strip()
-    return raw.strip().splitlines()[-1] if raw.strip() else ""
+    ul_raw = ssh_device(
+        cfg,
+        cfg.cpe_ip,
+        "tail -n 40 /tmp/reg_cpu_iperf_ul.log 2>/dev/null || true",
+        timeout_s=20,
+    )
+    dl_line = _iperf_bitrate_line(dl_raw)
+    ul_line = _iperf_bitrate_line(ul_raw)
+    parts = []
+    if dl_line:
+        parts.append(f"DL {IPERF_DL_MBPS}M: {dl_line}")
+    if ul_line:
+        parts.append(f"UL {IPERF_UL_MBPS}M: {ul_line}")
+    return " | ".join(parts)
 
 
 def _check_link_state(case: CpuCase, stations: int) -> None:
@@ -734,7 +796,7 @@ def _avg(values: list[float], ndigits: int = 1) -> float:
     return round(sum(values) / len(values), ndigits) if values else 0.0
 
 
-_CASE_COLORS = ("#2563eb", "#d97706", "#059669", "#db2777", "#7c3aed")
+_CASE_COLORS = ("#2563eb", "#d97706", "#059669", "#db2777", "#7c3aed", "#0891b2")
 
 
 def _version_text(raw: str) -> str:

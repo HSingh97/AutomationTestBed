@@ -1,4 +1,4 @@
-"""REG_04 CPU/memory regression. Five conditions, polled every 5 seconds.
+"""REG_04 CPU/memory regression. Six conditions, polled every 5 seconds.
 
 Skip unless --allow-regression is set. Duration comes from REG_CPU_DURATION_S
 (default 60). The bench is the qa-lab-01 primary link.
