@@ -617,8 +617,30 @@ def _rx_proc(iface, known_sizes, n_flows, ready_q, stop_ev, result_q, marker,
     lat_samp   = defaultdict(list)
     run_n = run_sum = run_ssq = 0; run_min = float('inf'); run_max = float('-inf')
     seq_exp = {}; seq_gaps = defaultdict(int); seq_ooo = defaultdict(int)
+    seen_seq = {}
     first_rx = last_rx = 0.0
     sock = None
+
+    def _first_copy(flow_idx, seq_num):
+        """True the first time this sequence number is seen on the flow.
+
+        The raw socket also receives extra copies of the same frame. Those
+        copies must not raise the receive rate above the frames that were sent.
+        """
+        bits = seen_seq.get(flow_idx)
+        if bits is None:
+            bits = bytearray()
+            seen_seq[flow_idx] = bits
+        byte_i, bit = divmod(seq_num, 8)
+        if byte_i >= 8_000_000:
+            return True
+        if byte_i >= len(bits):
+            bits.extend(b"\x00" * (byte_i + 1 - len(bits)))
+        mask = 1 << bit
+        if bits[byte_i] & mask:
+            return False
+        bits[byte_i] |= mask
+        return True
 
     # ── Blackout tracking ──────────────────────────────────────────────────
     # A "blackout" = no packet received for >= blackout_secs consecutive seconds
@@ -671,6 +693,9 @@ def _rx_proc(iface, known_sizes, n_flows, ready_q, stop_ev, result_q, marker,
             flow_idx = unpack_H(data, ip)[0]
             seq_num  = unpack_I(data, sp)[0]
             if flow_idx >= n_flows: continue
+            if not _first_copy(flow_idx, seq_num):
+                seq_ooo[flow_idx] += 1
+                continue
             if received == 0: first_rx = rx_ns / 1e9
             last_rx  = rx_ns / 1e9
             received += 1
@@ -818,7 +843,8 @@ def _print_live_line(elapsed, bts_sender, bts_recv, cpe_sender, cpe_recv,
     if dt < 0.01:
         return None   # avoid division by near-zero on first tick
 
-    wire_bytes = w_avg_bytes + 20   # +8B preamble +12B IFG
+    # Same byte count as --rate-mbps: the Ethernet frame, without preamble/IFG.
+    frame_bytes = w_avg_bytes
 
     def _dir_line(tag, sender, recv, tk, rk, lnk, lsk):
         if sender is None or recv is None:
@@ -836,8 +862,8 @@ def _print_live_line(elapsed, bts_sender, bts_recv, cpe_sender, cpe_recv,
 
         tx_pps  = d_tx / dt
         rx_pps  = d_rx / dt
-        tx_mbps = tx_pps * wire_bytes * 8 / 1e6
-        rx_mbps = rx_pps * wire_bytes * 8 / 1e6
+        tx_mbps = tx_pps * frame_bytes * 8 / 1e6
+        rx_mbps = rx_pps * frame_bytes * 8 / 1e6
         # Cumulative loss (gives stable, meaningful number even early in test)
         loss_pct = (max(0, cur_tx - cur_rx) / cur_tx * 100) if cur_tx > 0 else 0.0
         lat_avg  = (d_ls / d_ln / 1000.0) if d_ln > 0 else 0.0   # interval avg, ms
