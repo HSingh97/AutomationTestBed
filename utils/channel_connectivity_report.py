@@ -104,6 +104,29 @@ _EXTRA_CSS = """
     }
     table.data-table td.mono { font-size: 14px; }
     .pill { font-size: 12px; padding: 5px 11px; }
+    table.link-grid { border-collapse: separate; border-spacing: 0; min-width: 1480px; }
+    table.link-grid thead th {
+      background: #16324f;
+      color: #f8fafc;
+      text-align: center;
+      font-size: 12px;
+      letter-spacing: 0.02em;
+      text-transform: none;
+      padding: 8px 8px;
+      border: 1px solid #0f2744;
+    }
+    table.link-grid thead th.sub { background: #1e4468; font-weight: 600; }
+    table.link-grid td { text-align: center; white-space: nowrap; }
+    tr.bw-banner td {
+      background: #f8fafc;
+      text-align: left;
+      font-weight: 650;
+      color: #0f172a;
+      padding: 10px 14px;
+    }
+    .banner-pass { color: #047857; }
+    .banner-fail { color: #be123c; }
+    .banner-warn { color: #b45309; }
 """
 
 
@@ -397,6 +420,81 @@ def _cell_key(bandwidth: str, channel: int) -> str:
     return f"{bandwidth}|{channel}"
 
 
+def _raw(row: dict[str, str], key: str) -> str:
+    value = (row.get(key) or "").strip()
+    return "" if value in {"", "-", "—"} else value
+
+
+def _or(*values: str, fallback: str = "—") -> str:
+    for value in values:
+        if value:
+            return value
+    return fallback
+
+
+def link_view(row: dict[str, str]) -> dict[str, str]:
+    """Fields shown for one channel, in the radio link-statistics layout."""
+    rate = link_rate_check(row)
+    status = _row_status(row)
+    result = {"fail": "FAIL", "partial": "Partial", "rate": "Rate", "pass": "PASS"}[status]
+    tx = _raw(row, "tx_rate")
+    if not tx:
+        tx = rate["label"] if rate["label"] != "—" else ""
+    return {
+        "bandwidth": row.get("bandwidth") or "—",
+        "channel": str(row.get("channel") or "—"),
+        "frequency": (
+            f"{_frequency_ghz(int(row['channel']))} GHz" if str(row.get("channel") or "").isdigit() else "—"
+        ),
+        "result": result,
+        "active_local": _or(_raw(row, "active_channel")),
+        "active_remote": _or(_raw(row, "active_remote")),
+        "device_uptime": _or(_raw(row, "device_uptime")),
+        "remote_ip": _or(_raw(row, "remote_ip")),
+        "link_uptime": _or(_raw(row, "link_uptime")),
+        "l_snr_a1": _or(_raw(row, "local_snr_a1")),
+        "l_snr_a2": _or(_raw(row, "local_snr_a2")),
+        "r_snr_a1": _or(_raw(row, "remote_snr_a1")),
+        "r_snr_a2": _or(_raw(row, "remote_snr_a2")),
+        "noise_local": _or(_raw(row, "noise_local")),
+        "noise_remote": _or(_raw(row, "noise_remote")),
+        "tx": _or(tx),
+        "rx": _or(_raw(row, "rx_rate")),
+        "rate_note": rate["note"] if rate["status"] == "mismatch" else "",
+        "ht_configured": _or(_raw(row, "htmode_uci")),
+        "ht_active_local": _or(_raw(row, "ht_active_local"), _raw(row, "running_htmode")),
+        "ht_active_remote": _or(_raw(row, "ht_active_remote")),
+        "iwconfig": _public_iwconfig(row.get("iwconfig") or "") or "(no iwconfig output)",
+    }
+
+
+_LINK_HEAD = """
+            <tr>
+              <th rowspan="2">Channel</th>
+              <th rowspan="2">Status</th>
+              <th colspan="2">Active Channel</th>
+              <th rowspan="2">Device Uptime</th>
+              <th rowspan="2">Remote IP</th>
+              <th rowspan="2">Link Uptime</th>
+              <th colspan="2">Local SNR</th>
+              <th colspan="2">Remote SNR</th>
+              <th colspan="2">Noise Floor</th>
+              <th colspan="2">Rate</th>
+              <th colspan="3">HT Mode</th>
+            </tr>
+            <tr>
+              <th class="sub">Local</th><th class="sub">Remote</th>
+              <th class="sub">A1</th><th class="sub">A2</th>
+              <th class="sub">A1</th><th class="sub">A2</th>
+              <th class="sub">Local</th><th class="sub">Remote</th>
+              <th class="sub">Tx</th><th class="sub">Rx</th>
+              <th class="sub">Configured Local</th>
+              <th class="sub">Active Local</th>
+              <th class="sub">Active Remote</th>
+            </tr>
+"""
+
+
 def _public_iwconfig(text: str) -> str:
     """Keep the iwconfig text and hide a configured encryption key."""
     raw = (text or "").strip()
@@ -504,39 +602,54 @@ def write_channel_connectivity_report(
                 f"<span class='heat-rx'>{escape(cell_text)}</span>"
                 f"</button></td>"
             )
+            view = link_view(row)
             catalog[key] = {
-                "bandwidth": bandwidth,
-                "channel": str(channel),
-                "frequency": f"{_frequency_ghz(channel)} GHz",
-                "htmode": row.get("htmode_uci") or "—",
-                "active": row.get("active_channel") or "—",
-                "ping": "up" if row.get("ping_ok") == "yes" else "down",
+                "bandwidth": view["bandwidth"],
+                "channel": view["channel"],
+                "frequency": view["frequency"],
+                "result": view["result"],
+                "active_local": view["active_local"],
+                "active_remote": view["active_remote"],
+                "device_uptime": view["device_uptime"],
+                "remote_ip": view["remote_ip"],
+                "link_uptime": view["link_uptime"],
+                "l_snr_a1": view["l_snr_a1"],
+                "l_snr_a2": view["l_snr_a2"],
+                "r_snr_a1": view["r_snr_a1"],
+                "r_snr_a2": view["r_snr_a2"],
+                "noise_local": view["noise_local"],
+                "noise_remote": view["noise_remote"],
+                "tx": view["tx"],
+                "rx": view["rx"],
+                "rate_note": view["rate_note"],
+                "ht_configured": view["ht_configured"],
+                "ht_active_local": view["ht_active_local"],
+                "ht_active_remote": view["ht_active_remote"],
                 "detail": row.get("ping_detail") or "—",
-                "result": result,
-                "link": _link_label(row.get("link_drop") or ""),
-                "rate": rate["label"],
-                "rate_note": rate["note"],
-                "iwconfig": _public_iwconfig(row.get("iwconfig") or "") or "(no iwconfig output)",
+                "iwconfig": view["iwconfig"],
             }
         heat_rows.append(f"<tr><th class='heat-bw'>{escape(bandwidth)}</th>{''.join(cells)}</tr>")
 
     log_rows: list[str] = []
     previous = None
-    counts: dict[str, int] = {}
-    for row in rows:
-        counts[row["bandwidth"]] = counts.get(row["bandwidth"], 0) + 1
     for row in rows:
         bandwidth = row["bandwidth"]
         if bandwidth != previous:
-            n = counts[bandwidth]
-            tone = _bw_tone(bandwidth)
+            group = [item for item in rows if item["bandwidth"] == bandwidth]
+            group_status = [_row_status(item) for item in group]
+            if group_status and all(item == "pass" for item in group_status):
+                banner, banner_cls = "PASS", "banner-pass"
+            elif any(item == "fail" for item in group_status):
+                banner, banner_cls = "FAIL", "banner-fail"
+            else:
+                banner, banner_cls = "CHECK", "banner-warn"
             log_rows.append(
-                f"<tr class='bw-group-sep bw-tone-{tone}'>"
-                f"<td colspan='10'>{_bw_chip(bandwidth)}"
-                f"<span class='bw-group-meta'>{n} channel{'s' if n != 1 else ''}</span></td></tr>"
+                f"<tr class='bw-banner'><td colspan='18'>"
+                f"Country: 5 GHz | Bandwidth: {escape(bandwidth)} | "
+                f"Status: <span class='{banner_cls}'>{banner}</span>"
+                f"</td></tr>"
             )
             previous = bandwidth
-        rate = link_rate_check(row)
         channel = int(row["channel"])
         tone = _bw_tone(bandwidth)
         status = _row_status(row)
@@ -552,18 +665,29 @@ def write_channel_connectivity_report(
         else:
             row_cls = "row-pass"
             pill = _status_pill("PASS")
+        view = link_view(row)
+        note = f"<div class='cell-rate-note'>{escape(view['rate_note'])}</div>" if view["rate_note"] else ""
+        channel_label = f"{channel} ({_frequency_ghz(channel)} GHz)"
         log_rows.append(
             f"<tr class='{row_cls} bw-tone-{tone}'>"
-            f"<td>{_bw_chip(bandwidth)}</td>"
-            f"<td class='mono'>{channel}</td>"
-            f"<td>{_frequency_ghz(channel)} GHz</td>"
-            f"<td>{escape(row.get('htmode_uci') or '—')}</td>"
-            f"<td class='mono'>{escape(row.get('active_channel') or '—')}</td>"
-            f"<td>{escape(_link_label(row.get('link_drop') or ''))}</td>"
-            f"<td>{'up' if row.get('ping_ok') == 'yes' else 'down'}</td>"
-            f"<td>{escape(row.get('ping_detail') or '—')}</td>"
-            f"<td class='mono' title='{escape(rate['note'])}'>{escape(rate['label'])}</td>"
+            f"<td class='mono'>{escape(channel_label)}</td>"
             f"<td>{pill}</td>"
+            f"<td class='mono'>{escape(view['active_local'])}</td>"
+            f"<td class='mono'>{escape(view['active_remote'])}</td>"
+            f"<td>{escape(view['device_uptime'])}</td>"
+            f"<td class='mono'>{escape(view['remote_ip'])}</td>"
+            f"<td class='mono'>{escape(view['link_uptime'])}</td>"
+            f"<td class='mono'>{escape(view['l_snr_a1'])}</td>"
+            f"<td class='mono'>{escape(view['l_snr_a2'])}</td>"
+            f"<td class='mono'>{escape(view['r_snr_a1'])}</td>"
+            f"<td class='mono'>{escape(view['r_snr_a2'])}</td>"
+            f"<td class='mono'>{escape(view['noise_local'])}</td>"
+            f"<td class='mono'>{escape(view['noise_remote'])}</td>"
+            f"<td class='mono'>{escape(view['tx'])}{note}</td>"
+            f"<td class='mono'>{escape(view['rx'])}</td>"
+            f"<td>{escape(view['ht_configured'])}</td>"
+            f"<td class='mono'>{escape(view['ht_active_local'])}</td>"
+            f"<td class='mono'>{escape(view['ht_active_remote'])}</td>"
             "</tr>"
         )
 
@@ -698,24 +822,30 @@ def write_channel_connectivity_report(
         </div>
       </div>
       <div class="table-scroll">
-        <table class="data-table">
+        <table class="data-table link-grid">
           <thead>
-            <tr>
-              <th>Bandwidth</th><th>Channel</th><th>Frequency</th><th>HT mode</th>
-              <th>Active</th><th>Link</th><th>SU ping</th><th>Link rate</th><th>Result</th>
-            </tr>
+{_LINK_HEAD}
           </thead>
           <tbody id="cellDetail">
             <tr>
-              <td id="dBw">{escape(first.get("bandwidth", "—"))}</td>
-              <td id="dCh" class="mono">{escape(first.get("channel", "—"))}</td>
-              <td id="dFreq">{escape(first.get("frequency", "—"))}</td>
-              <td id="dHt">{escape(first.get("htmode", "—"))}</td>
-              <td id="dActive" class="mono">{escape(first.get("active", "—"))}</td>
-              <td id="dLink">{escape(first.get("link", "—"))}</td>
-              <td id="dPing">{escape(first.get("ping", "—"))}</td>
-              <td id="dRate" class="mono">{escape(first.get("rate", "—"))}</td>
+              <td id="dCh" class="mono">{escape(first.get("channel", "—"))} ({escape(first.get("frequency", "—"))})</td>
               <td id="dResult">{escape(first.get("result", "—"))}</td>
+              <td id="dActL" class="mono">{escape(first.get("active_local", "—"))}</td>
+              <td id="dActR" class="mono">{escape(first.get("active_remote", "—"))}</td>
+              <td id="dUp">{escape(first.get("device_uptime", "—"))}</td>
+              <td id="dIp" class="mono">{escape(first.get("remote_ip", "—"))}</td>
+              <td id="dLinkUp" class="mono">{escape(first.get("link_uptime", "—"))}</td>
+              <td id="dLa1" class="mono">{escape(first.get("l_snr_a1", "—"))}</td>
+              <td id="dLa2" class="mono">{escape(first.get("l_snr_a2", "—"))}</td>
+              <td id="dRa1" class="mono">{escape(first.get("r_snr_a1", "—"))}</td>
+              <td id="dRa2" class="mono">{escape(first.get("r_snr_a2", "—"))}</td>
+              <td id="dNfL" class="mono">{escape(first.get("noise_local", "—"))}</td>
+              <td id="dNfR" class="mono">{escape(first.get("noise_remote", "—"))}</td>
+              <td id="dTx" class="mono">{escape(first.get("tx", "—"))}</td>
+              <td id="dRx" class="mono">{escape(first.get("rx", "—"))}</td>
+              <td id="dHtC">{escape(first.get("ht_configured", "—"))}</td>
+              <td id="dHtL" class="mono">{escape(first.get("ht_active_local", "—"))}</td>
+              <td id="dHtR" class="mono">{escape(first.get("ht_active_remote", "—"))}</td>
             </tr>
           </tbody>
         </table>
@@ -730,17 +860,14 @@ def write_channel_connectivity_report(
     <section class="panel span-12">
       <div class="panel-head">
         <div>
-          <h2>Channel log</h2>
-          <p class="panel-desc">Partial means the SU ping succeeded, but the link dropped on a non-DFS channel. A DFS drop is expected.</p>
+          <h2>Link SNR</h2>
+          <p class="panel-desc">Local and remote SNR, noise floor, and rate captured on the BTS link when the channel is up.</p>
         </div>
       </div>
       <div class="table-scroll">
-        <table class="data-table" id="iterLog">
+        <table class="data-table link-grid" id="iterLog">
           <thead>
-            <tr>
-              <th>BW</th><th>Channel</th><th>Frequency</th><th>HT mode</th>
-              <th>Active</th><th>Link</th><th>SU ping</th><th>Ping detail</th><th>Link rate</th><th>Status</th>
-            </tr>
+{_LINK_HEAD}
           </thead>
           <tbody>{''.join(log_rows)}</tbody>
         </table>
@@ -754,16 +881,25 @@ def write_channel_connectivity_report(
     function show(key) {{
       const cell = cells[key];
       if (!cell) return;
-      meta.textContent = cell.bandwidth + " " + cell.channel + " · " + cell.detail;
-      document.getElementById("dBw").textContent = cell.bandwidth;
-      document.getElementById("dCh").textContent = cell.channel;
-      document.getElementById("dFreq").textContent = cell.frequency;
-      document.getElementById("dHt").textContent = cell.htmode;
-      document.getElementById("dActive").textContent = cell.active;
-      document.getElementById("dLink").textContent = cell.link || "—";
-      document.getElementById("dPing").textContent = cell.ping;
-      document.getElementById("dRate").textContent = cell.rate;
+      meta.textContent = cell.bandwidth + " ch " + cell.channel + " · SNR L " + cell.l_snr_a1 + "/" + cell.l_snr_a2 + " R " + cell.r_snr_a1 + "/" + cell.r_snr_a2;
+      document.getElementById("dCh").textContent = cell.channel + " (" + cell.frequency + ")";
       document.getElementById("dResult").textContent = cell.result;
+      document.getElementById("dActL").textContent = cell.active_local;
+      document.getElementById("dActR").textContent = cell.active_remote;
+      document.getElementById("dUp").textContent = cell.device_uptime;
+      document.getElementById("dIp").textContent = cell.remote_ip;
+      document.getElementById("dLinkUp").textContent = cell.link_uptime;
+      document.getElementById("dLa1").textContent = cell.l_snr_a1;
+      document.getElementById("dLa2").textContent = cell.l_snr_a2;
+      document.getElementById("dRa1").textContent = cell.r_snr_a1;
+      document.getElementById("dRa2").textContent = cell.r_snr_a2;
+      document.getElementById("dNfL").textContent = cell.noise_local;
+      document.getElementById("dNfR").textContent = cell.noise_remote;
+      document.getElementById("dTx").textContent = cell.tx;
+      document.getElementById("dRx").textContent = cell.rx;
+      document.getElementById("dHtC").textContent = cell.ht_configured;
+      document.getElementById("dHtL").textContent = cell.ht_active_local;
+      document.getElementById("dHtR").textContent = cell.ht_active_remote;
       document.getElementById("dRateNote").textContent = cell.rate_note || "";
       if (cell.rate_note) meta.textContent += " · " + cell.rate_note;
       iwconfigLog.textContent = cell.iwconfig;

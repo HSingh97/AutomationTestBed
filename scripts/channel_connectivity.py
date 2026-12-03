@@ -40,7 +40,7 @@ from traffic.operating_rate_table import normalize_bandwidth, uci_htmode_matches
 from utils.bench_config import profile_for_stand
 from utils.profile_manager import load_profile_bundle
 from utils.channel_connectivity_report import link_rate_check, write_channel_connectivity_report
-from utils.parsers import parse_iwconfig_active_channel
+from utils.parsers import format_assoc_uptime, parse_iwconfig_active_channel
 
 
 def next_channels(channels: list[int], current: int, count: int) -> list[int]:
@@ -354,6 +354,127 @@ def _uci(ip: str, user: str, password: str, key: str) -> str:
     return lines[-1] if lines else ""
 
 
+_LINK_FIELDS = (
+    "l_snra1",
+    "l_snra2",
+    "r_snra1",
+    "r_snra2",
+    "l_noise",
+    "r_noise",
+    "tx_rate",
+    "rx_rate",
+    "ip",
+    "ipv6",
+    "assoc_time",
+    "opmode",
+    "r_opmode",
+    "r_channel",
+    "channel",
+)
+
+
+def _mode_token(raw: str) -> str:
+    text = (raw or "").replace("\t", " ").strip()
+    if ":" in text:
+        text = text.split(":")[-1].strip()
+    token = text.split()[-1] if text else ""
+    if token.lower() in {"", "-", "none"}:
+        return ""
+    return token
+
+
+def _clock(seconds: str) -> str:
+    try:
+        total = int(float(str(seconds).strip()))
+    except (TypeError, ValueError):
+        return ""
+    hours, rem = divmod(max(0, total), 3600)
+    minutes, secs = divmod(rem, 60)
+    if hours:
+        return f"{hours}h {minutes}m {secs}s"
+    if minutes:
+        return f"{minutes}m {secs}s"
+    return f"{secs}s"
+
+
+def _clean_field(value: str) -> str:
+    text = (value or "").strip()
+    if text.lower() in {"", "-", "—", "none"}:
+        return ""
+    return text
+
+
+def read_link_detail(ip: str, user: str, password: str, radio_idx: int) -> dict[str, str]:
+    """SNR, noise, rate, and uptime from the BTS link statistic for the associated SU."""
+    names = " ".join(_LINK_FIELDS)
+    command = (
+        f"base=/sys/class/kwn/wifi{int(radio_idx)}/statistics; "
+        "echo UPTIME=$(cut -d. -f1 /proc/uptime 2>/dev/null); "
+        f"echo MODE=$(cfg80211tool ath{int(radio_idx)} get_mode 2>/dev/null); "
+        "slot=; "
+        "for i in 0 1 2 3 4 5 6; do "
+        "assoc=$(cat $base/sua$i/assoc 2>/dev/null || echo 0); "
+        'case "$assoc" in ""|0|-) ;; *) slot=$i; break;; esac; '
+        "done; "
+        "echo SLOT=$slot; "
+        'if [ -n "$slot" ]; then '
+        f"for f in {names}; do "
+        'echo "$f=$(cat $base/sua$slot/$f 2>/dev/null || echo -)"; '
+        "done; fi"
+    )
+    try:
+        raw = run_ssh_command(ip, user, password, command, timeout_s=20)
+    except RuntimeError:
+        return {}
+    found: dict[str, str] = {}
+    for line in raw.splitlines():
+        if "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        found[key.strip()] = _clean_field(value)
+    remote_ip = found.get("ip") or ""
+    if not remote_ip or remote_ip == "0.0.0.0":
+        remote_ip = found.get("ipv6") or ""
+    return {
+        "local_snr_a1": found.get("l_snra1", ""),
+        "local_snr_a2": found.get("l_snra2", ""),
+        "remote_snr_a1": found.get("r_snra1", ""),
+        "remote_snr_a2": found.get("r_snra2", ""),
+        "noise_local": found.get("l_noise", ""),
+        "noise_remote": found.get("r_noise", ""),
+        "tx_rate": found.get("tx_rate", ""),
+        "rx_rate": found.get("rx_rate", ""),
+        "remote_ip": remote_ip if remote_ip != "::" else "",
+        "link_uptime": format_assoc_uptime(found.get("assoc_time", "")),
+        "device_uptime": _clock(found.get("UPTIME", "")),
+        "active_remote": found.get("r_channel") or found.get("channel") or "",
+        "ht_active_local": _mode_token(found.get("MODE", "")),
+        "ht_active_remote": _mode_token(found.get("r_opmode", "")),
+    }
+
+
+def read_remote_air(ip: str, user: str, password: str, radio_idx: int) -> dict[str, str]:
+    """Active channel and HT mode as the CPE itself is running them."""
+    command = (
+        f"echo MODE=$(cfg80211tool ath{int(radio_idx)} get_mode 2>/dev/null); "
+        f"iwconfig ath{int(radio_idx)} 2>/dev/null"
+    )
+    try:
+        raw = run_ssh_command(ip, user, password, command, timeout_s=15)
+    except RuntimeError:
+        return {}
+    mode = ""
+    for line in raw.splitlines():
+        if line.startswith("MODE="):
+            mode = _mode_token(line.split("=", 1)[1])
+            break
+    active = active_channel_number(raw)
+    return {
+        "ht_active_remote": mode,
+        "active_remote": "" if active is None else str(active),
+    }
+
+
 def read_radio(ip: str, user: str, password: str, radio_idx: int) -> dict[str, str]:
     htmode = _uci(ip, user, password, f"advwireless.ath{radio_idx}.htmode")
     channel = _uci(ip, user, password, f"advwireless.ath{radio_idx}.channel")
@@ -456,6 +577,20 @@ def run_sweep(args: argparse.Namespace) -> int:
         "link_note",
         "dfs",
         "note",
+        "local_snr_a1",
+        "local_snr_a2",
+        "remote_snr_a1",
+        "remote_snr_a2",
+        "noise_local",
+        "noise_remote",
+        "tx_rate",
+        "rx_rate",
+        "active_remote",
+        "device_uptime",
+        "remote_ip",
+        "link_uptime",
+        "ht_active_local",
+        "ht_active_remote",
     ]
     rows: list[dict[str, str]] = []
     channels_by_bw: dict[str, list[int]] = {}
@@ -515,6 +650,17 @@ def run_sweep(args: argparse.Namespace) -> int:
                     args, link_marker, width_change=set_bandwidth is not None
                 )
                 passed = config_ok and ping_ok
+                link = read_link_detail(args.bts_ip, args.user, args.password, args.radio_index)
+                if ping_ok:
+                    remote_air = read_remote_air(args.cpe_ip, args.user, args.password, args.radio_index)
+                    if remote_air.get("active_remote"):
+                        link["active_remote"] = remote_air["active_remote"]
+                    if remote_air.get("ht_active_remote"):
+                        link["ht_active_remote"] = remote_air["ht_active_remote"]
+                if not link.get("ht_active_local"):
+                    link["ht_active_local"] = _mode_token(radio.get("mode_raw") or "")
+                if not link.get("remote_ip") and ping_ok:
+                    link["remote_ip"] = args.cpe_ip
                 row = {
                     "bandwidth": bandwidth,
                     "channel": str(channel),
@@ -529,6 +675,20 @@ def run_sweep(args: argparse.Namespace) -> int:
                     "link_note": link_note,
                     "dfs": dfs,
                     "note": note,
+                    "local_snr_a1": link.get("local_snr_a1", ""),
+                    "local_snr_a2": link.get("local_snr_a2", ""),
+                    "remote_snr_a1": link.get("remote_snr_a1", ""),
+                    "remote_snr_a2": link.get("remote_snr_a2", ""),
+                    "noise_local": link.get("noise_local", ""),
+                    "noise_remote": link.get("noise_remote", ""),
+                    "tx_rate": link.get("tx_rate", ""),
+                    "rx_rate": link.get("rx_rate", ""),
+                    "active_remote": link.get("active_remote", ""),
+                    "device_uptime": link.get("device_uptime", ""),
+                    "remote_ip": link.get("remote_ip", ""),
+                    "link_uptime": link.get("link_uptime", ""),
+                    "ht_active_local": link.get("ht_active_local", ""),
+                    "ht_active_remote": link.get("ht_active_remote", ""),
                 }
                 writer.writerow(row)
                 row["iwconfig"] = (radio.get("iwconfig") or "").strip()
@@ -550,8 +710,12 @@ def run_sweep(args: argparse.Namespace) -> int:
                     f"[{bandwidth} {index + 1}/{len(channels)}] ch {channel} {state} "
                     f"uci={radio['htmode']}/{radio['channel']} "
                     f"running={radio['running'] or radio['mode_raw']} "
-                    f"active={radio['active'] or '-'} ping={'up' if ping_ok else 'down'} "
-                    f"rate={rate['label']} {rate['note']} {ping_detail}  "
+                    f"active={radio['active'] or '-'}/{row['active_remote'] or '-'} "
+                    f"ping={'up' if ping_ok else 'down'} "
+                    f"snr L {row['local_snr_a1'] or '-'}/{row['local_snr_a2'] or '-'} "
+                    f"R {row['remote_snr_a1'] or '-'}/{row['remote_snr_a2'] or '-'} "
+                    f"tx={row['tx_rate'] or rate['label']} rx={row['rx_rate'] or '-'} "
+                    f"{rate['note']}  "
                     f"running total {passed_n} passed, {failed_n} failed"
                 )
 
