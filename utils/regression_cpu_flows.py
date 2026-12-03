@@ -1219,7 +1219,9 @@ def write_cpu_report(cfg: CpuMonitorConfig, results: list[CpuCaseResult]) -> Pat
     ]]
     summary_rows: list[str] = []
     detail_blocks: list[str] = []
+    single = len(results) == 1
     for index, result in enumerate(results):
+        shown = "1" if single else result.case.scenario
         cpu_vals = [row.cpu_pct for row in result.samples]
         mem_vals = [row.mem_used_pct for row in result.samples]
         status = "PASS" if result.ok else "FAIL"
@@ -1239,8 +1241,8 @@ def write_cpu_report(cfg: CpuMonitorConfig, results: list[CpuCaseResult]) -> Pat
         dl_txt = f"{_avg(dl_vals):.1f}" if dl_vals else "—"
         ul_txt = f"{_avg(ul_vals):.1f}" if ul_vals else "—"
         summary_rows.append(
-            f"<tr class='{row_cls} scenario-jump' data-scenario='{escape(result.case.scenario)}'>"
-            f"<td class='mono'>{escape(result.case.scenario)}</td>"
+            f"<tr class='{row_cls} scenario-jump' data-scenario='{escape(shown)}'>"
+            f"<td class='mono'>{escape(shown)}</td>"
             f"<td>{escape(result.case.title)}</td>"
             f"<td>{link}</td><td>{page}</td><td>{traffic}</td>"
             f"<td class='mono'>{cpu_txt}</td>"
@@ -1256,7 +1258,7 @@ def write_cpu_report(cfg: CpuMonitorConfig, results: list[CpuCaseResult]) -> Pat
         for row in result.samples:
             csv_rows.append([
                 result.case.case_id,
-                result.case.scenario,
+                shown,
                 result.case.title,
                 row.t_s,
                 row.cpu_pct,
@@ -1278,9 +1280,9 @@ def write_cpu_report(cfg: CpuMonitorConfig, results: list[CpuCaseResult]) -> Pat
             )
         color = _CASE_COLORS[index % len(_CASE_COLORS)]
         chart = _cpu_svg(
-            [(f"{result.case.scenario}. {result.case.title}", result.samples, color)],
+            [(f"{shown}. {result.case.title}", result.samples, color)],
             title="",
-            scenario_ids=[result.case.scenario],
+            scenario_ids=[shown],
         )
         tput_chart = _tput_svg(result.samples)
         note = f"<p>{escape(result.iperf_note)}</p>" if result.iperf_note else ""
@@ -1290,10 +1292,10 @@ def write_cpu_report(cfg: CpuMonitorConfig, results: list[CpuCaseResult]) -> Pat
         if dl_vals or ul_vals:
             tput_meta = f" · DL {escape(dl_txt)} / UL {escape(ul_txt)} Mbps"
         detail_blocks.append(
-            f"<details class='scenario span-12' id='scenario-{escape(result.case.scenario)}'>"
+            f"<details class='scenario span-12' id='scenario-{escape(shown)}'>"
             f"<summary>"
             f"<span class='scenario-title'><span class='swatch' style='background:{color}'></span>"
-            f"Scenario {escape(result.case.scenario)} — {escape(result.case.title)}</span>"
+            f"Scenario {escape(shown)} — {escape(result.case.title)}</span>"
             f"<span class='scenario-meta'>CPU {escape(cpu_txt)}% · mem {escape(mem_txt)}%"
             f"{tput_meta} · sta {escape(sta_txt)} {_status_pill(status)}</span>"
             f"</summary>"
@@ -1308,11 +1310,15 @@ def write_cpu_report(cfg: CpuMonitorConfig, results: list[CpuCaseResult]) -> Pat
         csv.writer(handle).writerows(csv_rows)
     overview = _cpu_svg(
         [
-            (f"{result.case.scenario}. {result.case.title}", result.samples, _CASE_COLORS[index % len(_CASE_COLORS)])
+            (
+                f"{'1' if single else result.case.scenario}. {result.case.title}",
+                result.samples,
+                _CASE_COLORS[index % len(_CASE_COLORS)],
+            )
             for index, result in enumerate(results)
         ],
         title="",
-        scenario_ids=[result.case.scenario for result in results],
+        scenario_ids=["1" if single else result.case.scenario for result in results],
     )
     sampled_for = max(
         (row.t_s for result in results for row in result.samples),
@@ -1389,7 +1395,6 @@ def write_cpu_report(cfg: CpuMonitorConfig, results: list[CpuCaseResult]) -> Pat
       <div class="panel-head">
         <div>
           <h2>Testbed summary</h2>
-          <p class="panel-desc">CPU is sysInfoCPUUsage, the same value as /tmp/cpu_usage. Memory is UCD-SNMP real RAM. Firmware is the live /etc/version on each radio.</p>
         </div>
       </div>
       <div class="table-scroll">
