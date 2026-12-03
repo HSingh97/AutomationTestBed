@@ -20,6 +20,10 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO))
 
+from utils.flush_stdio import enable_flush
+
+enable_flush()
+
 from utils.factory_provision import provision_factory_reset
 from utils.profile_manager import load_profile_bundle
 from utils.testbed_bootstrap import TestbedState, bootstrap_testbed

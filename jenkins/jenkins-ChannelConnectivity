@@ -112,7 +112,7 @@ pipeline {
 
                     sh 'rm -rf reports/artifacts/channel_connectivity_* reports/artifacts/Channel_Connectivity_*_Grafana.html Senao_Channel_Connectivity_*.html || true'
 
-                    def cmd = new StringBuilder('PYTHONPATH=. venv/bin/python scripts/channel_connectivity.py')
+                    def cmd = new StringBuilder('PYTHONPATH=. PYTHONUNBUFFERED=1 venv/bin/python -u scripts/channel_connectivity.py')
                     cmd.append(" --stand '${TARGET_STAND}'")
                     cmd.append(" --bandwidths '${bandwidths}'")
                     cmd.append(" --channels '${channels}'")

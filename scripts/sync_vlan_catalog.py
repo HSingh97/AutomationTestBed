@@ -5,7 +5,15 @@ from __future__ import annotations
 
 import json
 import re
+import sys
 from pathlib import Path
+
+_FLUSH_ROOT = Path(__file__).resolve().parents[1]
+if str(_FLUSH_ROOT) not in sys.path:
+    sys.path.insert(0, str(_FLUSH_ROOT))
+from utils.flush_stdio import enable_flush
+
+enable_flush()
 
 import openpyxl
 

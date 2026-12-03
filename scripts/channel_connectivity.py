@@ -30,8 +30,12 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from utils.flush_stdio import enable_flush
+
+enable_flush()
+
 from pages.commands import RootCommands
-from traffic.dut_radio_config import parse_running_htmode, run_ssh_command
+from traffic.dut_radio_config import cac_log_state, parse_running_htmode, run_ssh_command
 from traffic.operating_rate_table import normalize_bandwidth, uci_htmode_matches, uci_htmode_value
 from utils.bench_config import profile_for_stand
 from utils.profile_manager import load_profile_bundle
@@ -218,13 +222,90 @@ def _radio_matches(radio: dict[str, str], bandwidth: str, channel: int) -> bool:
     )
 
 
+# CAC on this radio is about a minute (the log shows ~62s). The link timer
+# starts only after that ends, so a DFS channel gets the full link wait.
+CAC_LIMIT_S = 90.0
+CAC_DISCOVER_S = 15.0
+
+
+def link_wait_phase(log_after_apply: str, channel: int, elapsed_s: float) -> str:
+    """``cac`` while DFS CAC is still part of this channel change, else ``link``.
+
+    The link timer must not run during CAC. A channel with no CAC line after
+    ``CAC_DISCOVER_S`` is not DFS, and its link timer starts then.
+    """
+    state = cac_log_state(log_after_apply, channel)
+    if state == "done":
+        return "link"
+    if state == "running":
+        return "link" if elapsed_s >= CAC_LIMIT_S else "cac"
+    if elapsed_s >= CAC_DISCOVER_S:
+        return "link"
+    return "cac"
+
+
+def _events_after(args: argparse.Namespace, marker: str) -> str:
+    try:
+        text = run_ssh_command(
+            args.bts_ip,
+            args.user,
+            args.password,
+            "tail -n 80 /tmp/kwn-wifi1-events.log 2>/dev/null",
+            timeout_s=20,
+        )
+    except RuntimeError:
+        return ""
+    if marker and marker in text:
+        text = text.split(marker, 1)[-1]
+    return text
+
+
+def _wait_for_cac(args: argparse.Namespace, *, bandwidth: str, channel: int, marker: str) -> None:
+    """Hold the link timer until DFS CAC ends. Non-DFS channels return after a short look."""
+    started = time.monotonic()
+    announced = False
+    last_print = 0.0
+    while True:
+        elapsed = time.monotonic() - started
+        log = _events_after(args, marker)
+        state = cac_log_state(log, channel)
+        if link_wait_phase(log, channel, elapsed) == "link":
+            if state == "done":
+                print(
+                    f"[{bandwidth} ch {channel}] DFS CAC finished after {elapsed:.0f}s. "
+                    f"Link wait {args.link_wait_s:.0f}s starts now"
+                )
+            elif state == "running":
+                print(
+                    f"[{bandwidth} ch {channel}] DFS CAC still running after {CAC_LIMIT_S:.0f}s. "
+                    f"Link wait {args.link_wait_s:.0f}s starts now"
+                )
+            else:
+                print(
+                    f"[{bandwidth} ch {channel}] no DFS CAC. "
+                    f"Link wait {args.link_wait_s:.0f}s starts now"
+                )
+            return
+        now = time.monotonic()
+        if state == "running" and (not announced or now - last_print >= 30):
+            print(
+                f"[{bandwidth} ch {channel}] DFS CAC in progress ({elapsed:.0f}s). "
+                f"Link wait of {args.link_wait_s:.0f}s starts after CAC"
+            )
+            announced = True
+            last_print = now
+        time.sleep(5)
+
+
 def _wait_for_link(
     args: argparse.Namespace,
     *,
     bandwidth: str,
     channel: int,
+    marker: str,
 ) -> tuple[dict[str, str], bool, str, bool]:
-    """Wait until the driver has the new width and channel, then ping the CPE."""
+    """Wait out DFS CAC, then allow the full link wait for the CPE ping."""
+    _wait_for_cac(args, bandwidth=bandwidth, channel=channel, marker=marker)
     deadline = time.monotonic() + args.link_wait_s
     radio = {
         "htmode": "",
@@ -236,13 +317,26 @@ def _wait_for_link(
     }
     ping_detail = "no reply"
     config_ok = False
+    last_note = ""
+    last_print = 0.0
     while time.monotonic() < deadline:
         radio = read_radio(args.bts_ip, args.user, args.password, args.radio_index)
         config_ok = _radio_matches(radio, bandwidth, channel)
+        note = (
+            f"uci={radio['htmode'] or '-'}/{radio['channel'] or '-'} "
+            f"active={radio['active'] or '-'} config={'yes' if config_ok else 'no'}"
+        )
+        now = time.monotonic()
+        if note != last_note or now - last_print >= 30:
+            remaining = max(0, int(deadline - now))
+            print(f"[{bandwidth} ch {channel}] waiting  {note}  {remaining}s left")
+            last_note = note
+            last_print = now
         if config_ok:
             ping_ok, ping_detail = _ping_once(args.cpe_ip, count=args.ping_count, wait_s=2)
             if ping_ok:
                 return radio, True, ping_detail, True
+            print(f"[{bandwidth} ch {channel}] config is up, ping still down  {ping_detail}")
         time.sleep(5)
     if not config_ok:
         radio = read_radio(args.bts_ip, args.user, args.password, args.radio_index)
@@ -389,6 +483,14 @@ def run_sweep(args: argparse.Namespace) -> int:
             print(f"\n=== {bandwidth}  {len(channels)} channels ===")
             for index, channel in enumerate(channels):
                 set_bandwidth = bandwidth if index == 0 else None
+                passed_n = sum(
+                    1 for row in rows if row["config_ok"] == "yes" and row["ping_ok"] == "yes"
+                )
+                failed_n = len(rows) - passed_n
+                print(
+                    f"[{bandwidth} {index + 1}/{len(channels)}] ch {channel} starting  "
+                    f"done {len(rows)}  passed {passed_n}  failed {failed_n}"
+                )
                 command = apply_commands(args.radio_index, set_bandwidth, channel)
                 link_marker = _last_event_line(args)
                 note = ""
@@ -407,6 +509,7 @@ def run_sweep(args: argparse.Namespace) -> int:
                     args,
                     bandwidth=bandwidth,
                     channel=channel,
+                    marker=link_marker,
                 )
                 link_drop, link_note, dfs = _link_since(
                     args, link_marker, width_change=set_bandwidth is not None
@@ -439,12 +542,17 @@ def run_sweep(args: argparse.Namespace) -> int:
                 rate = link_rate_check(row)
                 if passed and rate["status"] == "mismatch":
                     state = "RATE"
+                passed_n = sum(
+                    1 for row in rows if row["config_ok"] == "yes" and row["ping_ok"] == "yes"
+                )
+                failed_n = len(rows) - passed_n
                 print(
                     f"[{bandwidth} {index + 1}/{len(channels)}] ch {channel} {state} "
                     f"uci={radio['htmode']}/{radio['channel']} "
                     f"running={radio['running'] or radio['mode_raw']} "
                     f"active={radio['active'] or '-'} ping={'up' if ping_ok else 'down'} "
-                    f"rate={rate['label']} {rate['note']} {ping_detail}"
+                    f"rate={rate['label']} {rate['note']} {ping_detail}  "
+                    f"running total {passed_n} passed, {failed_n} failed"
                 )
 
     passed_rows = [
@@ -492,7 +600,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="Stay on the current advwireless bandwidth and test this many following channels",
     )
     parser.add_argument("--country", default="", help="Override wireless.wifiN.country")
-    parser.add_argument("--link-wait-s", type=float, default=180.0)
+    parser.add_argument(
+        "--link-wait-s",
+        type=float,
+        default=180.0,
+        help="Seconds to wait for the link after DFS CAC ends. Non-DFS channels use the same wait",
+    )
     parser.add_argument("--apply-timeout-s", type=int, default=120)
     parser.add_argument("--ping-count", type=int, default=3)
     parser.add_argument(

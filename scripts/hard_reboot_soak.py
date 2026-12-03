@@ -24,6 +24,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
+from utils.flush_stdio import enable_flush
+
+enable_flush()
+
 from utils.pdu_power import (  # noqa: E402
     pdu_enabled,
     pdu_get_outlet_state,

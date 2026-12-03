@@ -15,6 +15,10 @@ _REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
+from utils.flush_stdio import enable_flush
+
+enable_flush()
+
 from utils.functional_report_log import load as load_functional_case_logs
 from utils.jumbo_capture_report import (
     JUMBO_CAPTURE_REPORT_CSS,

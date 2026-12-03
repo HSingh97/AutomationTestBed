@@ -273,7 +273,7 @@ pipeline {
                         return
                     }
 
-                    sh "PYTHONPATH=. venv/bin/python utils/report_generator.py ${env.BUILD_ID} qa-lab-01 ${new Date().format('yyyyMMdd')} --profile ${env.PROFILE_NAME} --output-prefix Senao_UBR"
+                    sh "PYTHONPATH=. PYTHONUNBUFFERED=1 venv/bin/python -u utils/report_generator.py ${env.BUILD_ID} qa-lab-01 ${new Date().format('yyyyMMdd')} --profile ${env.PROFILE_NAME} --output-prefix Senao_UBR"
 
                     if (!fileExists(htmlFile)) {
                         error("Customer report not created: ${htmlFile}")

@@ -11,6 +11,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
+from utils.flush_stdio import enable_flush
+
+enable_flush()
+
 from utils.grafana_matrix_report import enrich_matrix_payload, write_matrix_grafana_html
 
 

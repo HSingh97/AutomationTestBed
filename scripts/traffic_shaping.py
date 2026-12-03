@@ -18,6 +18,10 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+from utils.flush_stdio import enable_flush
+
+enable_flush()
+
 from config.defaults import TRAFFIC_DEFAULTS
 from traffic.dut_radio_config import configure_bandwidth_profile, run_ssh_command, wait_for_dfs_cac
 from traffic.shaping_cases import (

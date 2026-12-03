@@ -71,6 +71,19 @@ def test_pass_uses_advwireless_htmode_not_cfg80211tool():
     assert _radio_matches(radio, "HT20", 36) is True
 
 
+def test_dfs_cac_finishes_before_the_link_timer_starts():
+    from scripts.channel_connectivity import link_wait_phase
+
+    running = "DFS CAC started on channel 96 ( 5480 MHz )"
+    done = running + "\nDFS CAC end on channel 96 ( 5480 MHz )"
+    assert link_wait_phase(running, 96, 30) == "cac"
+    assert link_wait_phase(running, 96, 62) == "cac"
+    assert link_wait_phase(done, 96, 62) == "link"
+    assert link_wait_phase("", 36, 5) == "cac"
+    assert link_wait_phase("", 36, 15) == "link"
+    assert link_wait_phase(running, 96, 90) == "link"
+
+
 def test_active_channel_from_iwconfig_frequency():
     text = "ath1  IEEE 802.11ax  ESSID:\"lab\"\n          Frequency:5.88 GHz"
     assert active_channel_number(text) == 176

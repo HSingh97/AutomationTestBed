@@ -53,7 +53,7 @@ pipeline {
             steps {
                 script {
                     def profileArg = (params.PROFILE ?: '').trim()
-                    def cmd = new StringBuilder('PYTHONPATH=. venv/bin/python scripts/vlan_link_debug_campaign.py')
+                    def cmd = new StringBuilder('PYTHONPATH=. PYTHONUNBUFFERED=1 venv/bin/python -u scripts/vlan_link_debug_campaign.py')
                     cmd.append(" --stand '${TARGET_STAND}'")
                     cmd.append(" --bandwidths '${params.Bandwidth}'")
                     cmd.append(" --mcs '${params.MCS}'")

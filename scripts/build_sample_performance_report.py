@@ -9,6 +9,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
+from utils.flush_stdio import enable_flush
+
+enable_flush()
+
 from utils.performance_report import write_html_report  # noqa: E402
 
 CPE_HOSTS = [

@@ -19,6 +19,26 @@ After the run, writes Senao-styled HTML (unless --no-html):
 """
 from __future__ import annotations
 
+import builtins
+import sys
+
+if not getattr(builtins.print, "_ubr_flush", False):
+    _builtin_print = builtins.print
+
+    def _flushed_print(*args, **kwargs):
+        kwargs.setdefault("flush", True)
+        return _builtin_print(*args, **kwargs)
+
+    _flushed_print._ubr_flush = True
+    builtins.print = _flushed_print
+    for _stream in (sys.stdout, sys.stderr):
+        _reconfigure = getattr(_stream, "reconfigure", None)
+        if callable(_reconfigure):
+            try:
+                _reconfigure(line_buffering=True)
+            except (OSError, ValueError):
+                pass
+
 import argparse
 import base64
 import datetime

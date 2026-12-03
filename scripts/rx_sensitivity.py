@@ -32,6 +32,10 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from utils.flush_stdio import enable_flush
+
+enable_flush()
+
 from instruments.attenuator_snr import AttenuatorSnrController
 from pages.commands import RootCommands
 from traffic.dut_radio_config import read_running_bandwidth, run_ssh_command

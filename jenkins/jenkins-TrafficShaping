@@ -119,7 +119,7 @@ pipeline {
                 script {
                     sh 'rm -rf reports/artifacts/Traffic_Shaping_* Senao_Traffic_Shaping_*.html || true'
 
-                    def cmd = new StringBuilder('PYTHONPATH=. venv/bin/python scripts/traffic_shaping.py')
+                    def cmd = new StringBuilder('PYTHONPATH=. PYTHONUNBUFFERED=1 venv/bin/python -u scripts/traffic_shaping.py')
                     cmd.append(" --stand test-qa-lab-01")
                     cmd.append(" --bts-ip '${env.SHAPE_BTS}'")
                     cmd.append(" --cpe-ip '${env.SHAPE_CPE}'")

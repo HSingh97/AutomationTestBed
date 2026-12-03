@@ -62,6 +62,25 @@ def positiveInt(raw, String label, int fallback) {
     return value
 }
 
+def captureSeconds(raw, int fallbackMinutes) {
+    def text = raw == null ? '' : raw.toString().trim()
+    if (!text) {
+        return fallbackMinutes * 60
+    }
+    def asSeconds = text.endsWith('s') || text.endsWith('S')
+    if (asSeconds) {
+        text = text.substring(0, text.length() - 1).trim()
+    }
+    if (!(text ==~ /[0-9]+/)) {
+        error("Duration must be minutes, or seconds with an s suffix, got '${raw}'")
+    }
+    def value = text as int
+    if (value < 1) {
+        error("Duration must be a positive whole number, got '${raw}'")
+    }
+    return asSeconds ? value : value * 60
+}
+
 pipeline {
     agent { node { label "${TARGET_STAND}" } }
 
@@ -84,7 +103,7 @@ pipeline {
         string(
             name: 'Duration',
             defaultValue: '10',
-            description: 'Minutes to record each selected case, after the settle'
+            description: 'Minutes to record each selected case, after the settle. Use 40s for seconds.'
         )
         string(
             name: 'Settle',
@@ -108,10 +127,10 @@ pipeline {
         stage('Prepare Testbed') {
             steps {
                 script {
-                    def minutes = positiveInt(params.Duration, 'Duration', 10)
+                    def recordSeconds = captureSeconds(params.Duration, 10)
                     def settle = positiveInt(params.Settle, 'Settle', 30)
                     def poll = positiveInt(params.Poll, 'Poll', 5)
-                    if ((minutes * 60) < poll) {
+                    if (recordSeconds < poll) {
                         error('Duration must cover at least one poll interval')
                     }
                     echo '------------------------------------------'
@@ -120,7 +139,7 @@ pipeline {
                     echo "BTS IP:     ${params['BTS IP']}"
                     echo "CPE IP:     ${params['CPE IP']}"
                     echo "Cases:      ${selectedCases()}"
-                    echo "Duration:   ${minutes} min"
+                    echo "Duration:   ${recordSeconds}s"
                     echo "Settle:     ${settle}s"
                     echo "Poll:       ${poll}s"
                     echo "Node:       ${env.NODE_NAME}"
@@ -159,7 +178,7 @@ pipeline {
         stage('Run CPU Utilization') {
             steps {
                 script {
-                    def minutes = positiveInt(params.Duration, 'Duration', 10)
+                    def recordSeconds = captureSeconds(params.Duration, 10)
                     def settle = positiveInt(params.Settle, 'Settle', 30)
                     def poll = positiveInt(params.Poll, 'Poll', 5)
                     def btsIp = (params['BTS IP'] ?: '').trim()
@@ -169,7 +188,7 @@ pipeline {
                     sh 'rm -rf reports/artifacts/CPU_Report_* Senao_CPU_Utilization_*.html Senao_CPU_Utilization_*.csv || true'
 
                     def cmd = new StringBuilder('PYTHONPATH=. PYTHONUNBUFFERED=1 venv/bin/python -u scripts/regression_cpu_monitor.py')
-                    cmd.append(" --duration ${minutes * 60}")
+                    cmd.append(" --duration ${recordSeconds}")
                     cmd.append(" --settle ${settle}")
                     cmd.append(" --poll ${poll}")
                     if (btsIp) {

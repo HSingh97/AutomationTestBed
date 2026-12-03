@@ -30,6 +30,10 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO))
 
+from utils.flush_stdio import enable_flush
+
+enable_flush()
+
 from traffic.link_debug_snapshot import write_link_debug_snapshot
 from utils.bench_config import profile_for_stand
 from utils.profile_manager import load_profile_bundle

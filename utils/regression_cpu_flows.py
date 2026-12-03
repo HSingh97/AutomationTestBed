@@ -38,6 +38,7 @@ from utils.senao_branding import senao_logo_src
 NOLINK_SSID = "UBR_CPU_NOLINK"
 TREX_DL_MBPS = 80
 TREX_UL_MBPS = 80
+TREX_READY_S = 40
 _UCI_SSID_RE = re.compile(r"^(wireless\.\S+?)\.ssid='([^']*)'")
 _UCI_KEY_RE = re.compile(r"^wireless\.[A-Za-z0-9_@\[\].-]+$")
 
@@ -629,10 +630,12 @@ def _trex_endpoint(cfg: CpuMonitorConfig) -> dict[str, object]:
 
 
 def capture_with_trex(cfg: CpuMonitorConfig, *, settle_s: int) -> tuple[list[CpuSample], str]:
-    """Run one TRex pass at 80 Mbps each way and sample CPU while it flows.
+    """Run one TRex pass at 80 Mbps each way and sample CPU only while it flows.
 
-    Both throughput cases call this with the same rates. The TRex server stays up
-    for the next case. The client exits when the capture duration ends.
+    Traffic is given 40 seconds to come up. CPU recording starts after that,
+    and only once a downlink or uplink rate is present. t=0 is the first
+    recorded sample. Both throughput cases use the same rates. The TRex server
+    stays up for the next case.
     """
     from traffic.trex_runner import run_trex_stats_check
 
@@ -640,26 +643,48 @@ def capture_with_trex(cfg: CpuMonitorConfig, *, settle_s: int) -> tuple[list[Cpu
     poll = max(1, int(cfg.poll_s))
     capture_s = max(poll, int(cfg.duration_s))
     settle = max(0, int(settle_s))
+    ready_at = float(settle + TREX_READY_S)
     samples: list[CpuSample] = []
-    next_due = float(settle)
+    capture_started: float | None = None
+    next_due = 0.0
     print(
-        f"[cpu] TRex {endpoint['server']} DL {TREX_DL_MBPS} Mbps UL {TREX_UL_MBPS} Mbps "
-        f"for {capture_s}s",
+        f"[cpu] TRex {endpoint['server']} DL {TREX_DL_MBPS} Mbps UL {TREX_UL_MBPS} Mbps",
+        flush=True,
+    )
+    print(
+        f"[cpu] waiting {TREX_READY_S}s for throughput, then capturing CPU for {capture_s}s",
         flush=True,
     )
 
     def on_progress(elapsed: float, text: str) -> None:
-        nonlocal next_due
-        if elapsed + 0.2 < next_due:
+        nonlocal next_due, capture_started
+        if elapsed + 0.2 < ready_at or (
+            capture_started is not None and elapsed - capture_started > capture_s + 0.2
+        ):
             return
         try:
-            cpu, mem_pct, mem_mb, mem_total = read_cpu_mem(cfg)
             dl_mbps, ul_mbps = _latest_trex_rates(text)
         except Exception as exc:
             print(f"[cpu] sample failed: {exc}", flush=True)
             return
+        if (dl_mbps or 0) <= 0 and (ul_mbps or 0) <= 0:
+            return
+        if capture_started is None:
+            capture_started = elapsed
+            next_due = elapsed
+            print(
+                f"[cpu] throughput is up after {int(elapsed)}s, CPU capture starts",
+                flush=True,
+            )
+        if elapsed + 0.2 < next_due:
+            return
+        try:
+            cpu, mem_pct, mem_mb, mem_total = read_cpu_mem(cfg)
+        except Exception as exc:
+            print(f"[cpu] sample failed: {exc}", flush=True)
+            return
         sample = CpuSample(
-            t_s=max(0, int(round(elapsed - settle))),
+            t_s=max(0, int(round(elapsed - capture_started))),
             cpu_pct=cpu,
             mem_used_pct=mem_pct,
             mem_used_mb=mem_mb,
@@ -677,7 +702,7 @@ def capture_with_trex(cfg: CpuMonitorConfig, *, settle_s: int) -> tuple[list[Cpu
 
     result = run_trex_stats_check(
         trex_server=str(endpoint["server"]),
-        duration_s=settle + capture_s,
+        duration_s=settle + TREX_READY_S + capture_s,
         trex_user=str(endpoint["user"]),
         trex_password=str(endpoint["password"]),
         trex_dir=str(endpoint["directory"]),

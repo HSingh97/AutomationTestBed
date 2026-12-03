@@ -324,7 +324,7 @@ pipeline {
                 script {
                     sh 'rm -rf reports/artifacts/performance_* reports/artifacts/Performance_Report_*.html Senao_Performance_*.html || true'
 
-                    def cmd = new StringBuilder('PYTHONPATH=. venv/bin/python traffic/performance_matrix.py')
+                    def cmd = new StringBuilder('PYTHONPATH=. PYTHONUNBUFFERED=1 venv/bin/python -u traffic/performance_matrix.py')
                     cmd.append(" --bandwidths '${env.TPUT_BANDWIDTHS}'")
                     cmd.append(" --mcs '${env.TPUT_MCS}'")
                     cmd.append(" --ratios '${env.TPUT_RATIO}'")
