@@ -80,6 +80,14 @@ def main() -> int:
     parser.add_argument("--cpe", default="192.168.3.21")
     parser.add_argument("--stand", default="test-qa-lab-01")
     parser.add_argument("--trex-server", default="192.168.1.2")
+    parser.add_argument(
+        "--traffic",
+        choices=("trex", "l2"),
+        default="trex",
+        help="Throughput generator. trex is the existing job; l2 is the local Viavi script.",
+    )
+    parser.add_argument("--l2-bts-iface", default="enp4s0", help="NIC facing the BTS data port")
+    parser.add_argument("--l2-cpe-iface", default="enp1s0", help="NIC facing the CPE data port")
     parser.add_argument("--lab", default="qa-lab-01@10.0.150.116")
     parser.add_argument("--lab-password", default="senao1234#")
     parser.add_argument("--device-password", default="Sen@0ubRNwk$")
@@ -114,6 +122,9 @@ def main() -> int:
         settle_s=args.settle,
         stand=args.stand,
         trex_server=args.trex_server,
+        traffic=args.traffic,
+        l2_bts_iface=args.l2_bts_iface,
+        l2_cpe_iface=args.l2_cpe_iface,
     )
     try:
         require_bts_reachable(cfg)
@@ -142,7 +153,7 @@ def main() -> int:
             last = index == len(cases) - 1
             results.append(run_cpu_case(cfg, case, restore_after=last))
     finally:
-        if any(case.throughput for case in cases):
+        if cfg.traffic != "l2" and any(case.throughput for case in cases):
             try:
                 release_cpu_trex(cfg)
             except Exception as exc:

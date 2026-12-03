@@ -1,0 +1,313 @@
+// REG_04 CPU utilization with local L2 traffic — runs on TARGET_STAND.
+// The TRex CPU job is unchanged. Throughput cases here use the Viavi
+// Ethernet generator on the agent NICs: 80 Mbps each way, VLAN 21, 1518 bytes.
+// CPU values are sysInfoCPUUsage (the radio's /tmp/cpu_usage).
+// Report: Senao_CPU_Utilization_L2_<build>_Report_<date>.html
+
+def archiveBuildArtifacts(pattern, allowEmpty = false) {
+    step([
+        $class: 'ArtifactArchiver',
+        artifacts: pattern,
+        fingerprint: true,
+        onlyIfSuccessful: false,
+        allowEmptyArchive: allowEmpty,
+    ])
+}
+
+def selectedCases(boolean failIfEmpty = true) {
+    def selected = []
+    if (params.NO_LINK_CLOSED) {
+        selected << '1'
+    }
+    if (params.NO_LINK_OPEN) {
+        selected << '3'
+    }
+    if (params.LINK_CLOSED) {
+        selected << '2'
+    }
+    if (params.LINK_OPEN) {
+        selected << '4'
+    }
+    if (params.THROUGHPUT) {
+        selected << '5'
+    }
+    if (params.THROUGHPUT_CLOSED) {
+        selected << '6'
+    }
+    if (!(params['CPE IP'] ?: '').trim()) {
+        selected = selected.findAll { it in ['1', '3'] }
+    }
+    if (!selected) {
+        if (failIfEmpty) {
+            if (!(params['CPE IP'] ?: '').trim()) {
+                error('CPE IP is empty, so select at least one no-link case')
+            }
+            error('Select at least one CPU case')
+        }
+        return '(none)'
+    }
+    return selected.join(',')
+}
+
+def positiveInt(raw, String label, int fallback) {
+    def text = raw == null ? '' : raw.toString().trim()
+    if (!text) {
+        return fallback
+    }
+    if (!(text ==~ /[0-9]+/)) {
+        error("${label} must be a positive whole number, got '${text}'")
+    }
+    def value = text as int
+    if (value < 1) {
+        error("${label} must be a positive whole number, got '${text}'")
+    }
+    return value
+}
+
+def captureSeconds(raw, int fallbackMinutes) {
+    def text = raw == null ? '' : raw.toString().trim()
+    if (!text) {
+        return fallbackMinutes * 60
+    }
+    def asSeconds = text.endsWith('s') || text.endsWith('S')
+    if (asSeconds) {
+        text = text.substring(0, text.length() - 1).trim()
+    }
+    if (!(text ==~ /[0-9]+/)) {
+        error("Duration must be minutes, or seconds with an s suffix, got '${raw}'")
+    }
+    def value = text as int
+    if (value < 1) {
+        error("Duration must be a positive whole number, got '${raw}'")
+    }
+    return asSeconds ? value : value * 60
+}
+
+pipeline {
+    agent { node { label "${TARGET_STAND}" } }
+
+    parameters {
+        choice(
+            name: 'TARGET_STAND',
+            choices: ['test-qa-lab-01', 'test-qa-lab-02', 'test-harman2', 'test-puneet', 'test-jayanth'],
+            description: 'Jenkins agent / lab stand'
+        )
+        string(
+            name: 'BTS IP',
+            defaultValue: '192.168.3.20',
+            description: 'BTS management IP'
+        )
+        string(
+            name: 'CPE IP',
+            defaultValue: '192.168.3.21',
+            description: 'CPE / SU management IP. Leave empty to run only the no-link cases and leave the SSID unchanged.'
+        )
+        string(
+            name: 'Duration',
+            defaultValue: '10',
+            description: 'Minutes to record each selected case, after the settle. Use 40s for seconds.'
+        )
+        string(
+            name: 'Settle',
+            defaultValue: '30',
+            description: 'Seconds to wait after the link change before the first sample'
+        )
+        string(
+            name: 'Poll',
+            defaultValue: '5',
+            description: 'Seconds between sysInfoCPUUsage samples'
+        )
+        string(
+            name: 'L2 BTS iface',
+            defaultValue: 'enp4s0',
+            description: 'Agent NIC facing the BTS data port'
+        )
+        string(
+            name: 'L2 CPE iface',
+            defaultValue: 'enp1s0',
+            description: 'Agent NIC facing the CPE data port'
+        )
+        booleanParam(name: 'NO_LINK_CLOSED', defaultValue: true, description: '1 — No link, webpage closed')
+        booleanParam(name: 'LINK_CLOSED', defaultValue: true, description: '2 — Link up, webpage closed')
+        booleanParam(name: 'NO_LINK_OPEN', defaultValue: true, description: '3 — No link, webpage open')
+        booleanParam(name: 'LINK_OPEN', defaultValue: true, description: '4 — Link up, webpage open')
+        booleanParam(name: 'THROUGHPUT', defaultValue: false, description: '5 — Link up, webpage open, L2 80+80')
+        booleanParam(name: 'THROUGHPUT_CLOSED', defaultValue: false, description: '6 — Link up, webpage closed, L2 80+80')
+    }
+
+    stages {
+        stage('Prepare Testbed') {
+            steps {
+                script {
+                    def recordSeconds = captureSeconds(params.Duration, 10)
+                    def settle = positiveInt(params.Settle, 'Settle', 30)
+                    def poll = positiveInt(params.Poll, 'Poll', 5)
+                    if (recordSeconds < poll) {
+                        error('Duration must cover at least one poll interval')
+                    }
+                    echo '------------------------------------------'
+                    echo 'UBR CPU Utilization L2'
+                    echo "--- TARGET STAND: ${TARGET_STAND}"
+                    echo "BTS IP:     ${params['BTS IP']}"
+                    echo "CPE IP:     ${params['CPE IP']}"
+                    echo "L2 BTS NIC: ${params['L2 BTS iface']}"
+                    echo "L2 CPE NIC: ${params['L2 CPE iface']}"
+                    echo "Cases:      ${selectedCases()}"
+                    echo "Duration:   ${recordSeconds}s"
+                    echo "Settle:     ${settle}s"
+                    echo "Poll:       ${poll}s"
+                    echo "Node:       ${env.NODE_NAME}"
+                    echo '------------------------------------------'
+                    def btsIp = (params['BTS IP'] ?: '').trim()
+                    if (!btsIp) {
+                        error('BTS IP is required')
+                    }
+                    def reachable = sh(script: "ping -c 2 -W 2 '${btsIp}'", returnStatus: true)
+                    if (reachable != 0) {
+                        error("BTS ${btsIp} is not reachable from ${env.NODE_NAME}. The CPU test runs on this node only.")
+                    }
+                }
+            }
+        }
+
+        stage('Install Dependencies') {
+            steps {
+                sh '''
+                    bash jenkins/ensure-system-deps.sh
+                    if ! command -v snmpget >/dev/null 2>&1; then
+                      sudo apt-get update -qq
+                      sudo DEBIAN_FRONTEND=noninteractive apt-get install -y snmp
+                    fi
+
+                    python3 -m venv venv
+                    venv/bin/pip install --upgrade pip
+                    venv/bin/pip install -r requirements.txt
+                    venv/bin/pip install scapy
+                    if [ "$NO_LINK_OPEN" = "true" ] || [ "$LINK_OPEN" = "true" ] || [ "$THROUGHPUT" = "true" ]; then
+                      venv/bin/playwright install chromium
+                    fi
+                '''
+            }
+        }
+
+        stage('Run CPU Utilization') {
+            steps {
+                script {
+                    def recordSeconds = captureSeconds(params.Duration, 10)
+                    def settle = positiveInt(params.Settle, 'Settle', 30)
+                    def poll = positiveInt(params.Poll, 'Poll', 5)
+                    def btsIp = (params['BTS IP'] ?: '').trim()
+                    def cpeIp = (params['CPE IP'] ?: '').trim()
+                    def cases = selectedCases().split(',')
+
+                    sh 'rm -rf reports/artifacts/CPU_Report_* Senao_CPU_Utilization_L2_*.html Senao_CPU_Utilization_L2_*.csv || true'
+
+                    def btsIface = (params['L2 BTS iface'] ?: 'enp4s0').trim()
+                    def cpeIface = (params['L2 CPE iface'] ?: 'enp1s0').trim()
+                    if (!btsIface || !cpeIface) {
+                        error('L2 BTS iface and L2 CPE iface are required')
+                    }
+                    def cmd = new StringBuilder('PYTHONPATH=. PYTHONUNBUFFERED=1 venv/bin/python -u scripts/regression_cpu_monitor.py')
+                    cmd.append(" --duration ${recordSeconds}")
+                    cmd.append(" --settle ${settle}")
+                    cmd.append(" --poll ${poll}")
+                    if (btsIp) {
+                        cmd.append(" --bts '${btsIp}'")
+                    }
+                    cmd.append(" --cpe '${cpeIp}'")
+                    cmd.append(" --stand '${TARGET_STAND}'")
+                    cmd.append(" --traffic l2")
+                    cmd.append(" --l2-bts-iface '${btsIface}'")
+                    cmd.append(" --l2-cpe-iface '${cpeIface}'")
+                    cases.each { item ->
+                        cmd.append(" --case ${item}")
+                    }
+
+                    def exitCode = sh(script: cmd.toString(), returnStatus: true)
+                    env.CPU_EXIT = "${exitCode}"
+
+                    def reportPath = sh(
+                        script: '''
+                            set -e
+                            latest=$(ls -t reports/artifacts/CPU_Report_*_Grafana.html 2>/dev/null | head -1 || true)
+                            echo "$latest"
+                        ''',
+                        returnStdout: true
+                    ).trim()
+                    if (!reportPath) {
+                        error('CPU utilization finished but no Grafana HTML report was found')
+                    }
+                    env.CPU_REPORT_RAW = reportPath
+                    echo "HTML report (raw): ${reportPath}"
+                    if (exitCode != 0) {
+                        unstable("CPU utilization completed with failures (exit ${exitCode})")
+                    }
+                }
+            }
+        }
+
+        stage('Finalize Report') {
+            steps {
+                script {
+                    def senao = load 'jenkins/jenkins-common.groovy'
+                    def destFile = "${senao.standardReportBasename('Senao_CPU_Utilization_L2')}.html"
+                    senao.copyLatestCpuReport(destFile)
+                    env.CPU_REPORT = destFile
+                    echo "Standard report: ${destFile}"
+                }
+            }
+        }
+
+        stage('Archive Report') {
+            steps {
+                script {
+                    archiveBuildArtifacts('Senao_CPU_Utilization_L2_*.html')
+                    archiveBuildArtifacts('Senao_CPU_Utilization_L2_*.csv', true)
+                    archiveBuildArtifacts('reports/artifacts/CPU_Report_*_Grafana.html', true)
+                    archiveBuildArtifacts('reports/artifacts/CPU_Report_*.csv', true)
+                }
+            }
+        }
+    }
+
+    post {
+        always {
+            script {
+                def senao = load 'jenkins/jenkins-common.groovy'
+                def reportFile = env.CPU_REPORT ?: "${senao.standardReportBasename('Senao_CPU_Utilization_L2')}.html"
+                def hasReport = fileExists(reportFile)
+
+                if (hasReport) {
+                    senao.publishSenaoHtmlReport(reportFile, "Senao CPU Utilization L2 Report - Build ${env.BUILD_NUMBER}")
+                }
+
+                def detailsHtml = """\
+                    <p><strong>Stand:</strong> ${params.TARGET_STAND}</p>
+                    <p><strong>BTS IP:</strong> ${params['BTS IP']}</p>
+                    <p><strong>CPE IP:</strong> ${params['CPE IP']}</p>
+                    <p><strong>Cases:</strong> ${selectedCases(false)}</p>
+                    <p><strong>Duration:</strong> ${params.Duration} min</p>
+                    <p><strong>Settle:</strong> ${params.Settle}s</p>
+                    <p><strong>Poll:</strong> ${params.Poll}s</p>
+                    <p><strong>L2 NICs:</strong> ${params['L2 BTS iface']} / ${params['L2 CPE iface']}</p>
+                """
+
+                try {
+                    senao.sendSenaoPipelineEmail([
+                        subjectPrefix: 'UBR CPU Utilization L2',
+                        reportTitle: 'UBR CPU Utilization L2 Report',
+                        footerNote: 'REG_04 CPU from sysInfoCPUUsage while L2 Ethernet traffic runs at 80+80',
+                        reportFile: hasReport ? reportFile : '',
+                        detailsHtml: detailsHtml
+                    ])
+                } catch (Exception exc) {
+                    echo "Email notification failed: ${exc.message}"
+                }
+                echo '-----------------------------------------'
+                echo 'CPU utilization L2 pipeline complete.'
+                echo "Report: ${hasReport ? reportFile : 'not generated'}"
+                echo '-----------------------------------------'
+            }
+        }
+    }
+}

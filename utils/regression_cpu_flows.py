@@ -21,11 +21,16 @@ run first, then link cases, so the SSID changes only between those groups.
 from __future__ import annotations
 
 import csv
+import os
+import queue
 import re
 import shlex
 import shutil
+import signal
 import socket
 import subprocess
+import sys
+import threading
 import time
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -39,6 +44,12 @@ NOLINK_SSID = "UBR_CPU_NOLINK"
 TREX_DL_MBPS = 80
 TREX_UL_MBPS = 80
 TREX_READY_S = 40
+L2_DL_MBPS = 80
+L2_UL_MBPS = 80
+L2_FRAME_SIZE = 1518
+_L2_RX_RE = re.compile(
+    r"^\s*(DL|UL)\s+TX\s+[\d.]+\s+pps\s+[\d.]+\s+Mbps\s+\|\s+RX\s+[\d.]+\s+pps\s+([\d.]+)\s+Mbps"
+)
 _UCI_SSID_RE = re.compile(r"^(wireless\.\S+?)\.ssid='([^']*)'")
 _UCI_KEY_RE = re.compile(r"^wireless\.[A-Za-z0-9_@\[\].-]+$")
 
@@ -62,6 +73,9 @@ class CpuMonitorConfig:
     stand: str = "test-qa-lab-01"
     trex_server: str = "192.168.1.2"
     trex_script_deployed: bool = False
+    traffic: str = "trex"
+    l2_bts_iface: str = "enp4s0"
+    l2_cpe_iface: str = "enp1s0"
     repo_root: Path = field(default_factory=lambda: Path(__file__).resolve().parent.parent)
 
 
@@ -756,6 +770,191 @@ def release_cpu_trex(cfg: CpuMonitorConfig) -> None:
     )
 
 
+def _l2_rx_mbps(line: str) -> tuple[str, float] | None:
+    match = _L2_RX_RE.search(line)
+    if not match:
+        return None
+    return match.group(1), float(match.group(2))
+
+
+def _stop_process_group(proc: subprocess.Popen) -> None:
+    if proc.poll() is not None:
+        return
+    try:
+        os.killpg(proc.pid, signal.SIGTERM)
+    except ProcessLookupError:
+        return
+    try:
+        proc.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            return
+        proc.wait(timeout=5)
+
+
+def capture_with_l2(cfg: CpuMonitorConfig, *, settle_s: int) -> tuple[list[CpuSample], str]:
+    """Run the local L2 generator at 80 Mbps each way and sample CPU while it flows.
+
+    The Viavi script sends VLAN-tagged Ethernet frames from the agent NICs.
+    Traffic is given 40 seconds to come up. CPU recording starts after that,
+    and only once a downlink or uplink rate is present. t=0 is the first
+    recorded sample. Both throughput cases use the same rate.
+    """
+    script = cfg.repo_root / "scripts" / "viavi_p2p_traffic_test.py"
+    if not script.is_file():
+        raise RuntimeError(f"L2 generator is missing: {script}")
+    for iface in (cfg.l2_bts_iface, cfg.l2_cpe_iface):
+        if not Path(f"/sys/class/net/{iface}").exists():
+            raise RuntimeError(f"L2 interface {iface} is not on this host")
+    poll = max(1, int(cfg.poll_s))
+    capture_s = max(poll, int(cfg.duration_s))
+    settle = max(0, int(settle_s))
+    ready_at = float(settle + TREX_READY_S)
+    duration = settle + TREX_READY_S + capture_s
+    cmd = [
+        sys.executable,
+        "-u",
+        str(script),
+        "--test",
+        "fixed",
+        "--mode",
+        "bidir",
+        "--frame-sizes",
+        str(L2_FRAME_SIZE),
+        "--rate-mbps",
+        str(L2_DL_MBPS),
+        "--duration",
+        str(duration),
+        "--stats-interval",
+        str(poll),
+        "--bts",
+        cfg.l2_bts_iface,
+        "--cpe",
+        cfg.l2_cpe_iface,
+        "--idle-secs",
+        "0",
+        "--buffer",
+        "2",
+        "--max-loss-pct",
+        "100",
+        "--max-lat-ms",
+        "100000",
+        "--max-jitter-ms",
+        "100000",
+        "--no-export",
+    ]
+    if os.geteuid() != 0:
+        cmd = ["sudo", "-n", *cmd]
+    print(
+        f"[cpu] L2 {cfg.l2_bts_iface}->{cfg.l2_cpe_iface} "
+        f"DL {L2_DL_MBPS} Mbps UL {L2_UL_MBPS} Mbps VLAN 21 {L2_FRAME_SIZE}B",
+        flush=True,
+    )
+    print(
+        f"[cpu] waiting {TREX_READY_S}s for throughput, then capturing CPU for {capture_s}s",
+        flush=True,
+    )
+    proc = subprocess.Popen(
+        cmd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        bufsize=1,
+        start_new_session=True,
+    )
+    samples: list[CpuSample] = []
+    capture_started: float | None = None
+    next_due = 0.0
+    dl_mbps: float | None = None
+    ul_mbps: float | None = None
+    tail: list[str] = []
+    lines: queue.Queue[str | None] = queue.Queue()
+
+    def _read() -> None:
+        assert proc.stdout is not None
+        for raw in proc.stdout:
+            lines.put(raw.rstrip("\n"))
+        lines.put(None)
+
+    threading.Thread(target=_read, daemon=True).start()
+    started = time.monotonic()
+    deadline = started + duration + 90
+    try:
+        while True:
+            try:
+                line = lines.get(timeout=1)
+            except queue.Empty:
+                if time.monotonic() > deadline:
+                    raise RuntimeError("L2 generator produced no output before the deadline")
+                if proc.poll() is not None and lines.empty():
+                    break
+                continue
+            if line is None:
+                break
+            print(line, flush=True)
+            tail.append(line)
+            del tail[:-30]
+            parsed = _l2_rx_mbps(line)
+            if parsed is None or parsed[0] != "UL":
+                if parsed is not None:
+                    dl_mbps = parsed[1]
+                continue
+            ul_mbps = parsed[1]
+            elapsed = time.monotonic() - started
+            if elapsed + 0.2 < ready_at or (
+                capture_started is not None and elapsed - capture_started > capture_s + 0.2
+            ):
+                continue
+            if (dl_mbps or 0) <= 0 and (ul_mbps or 0) <= 0:
+                continue
+            if capture_started is None:
+                capture_started = elapsed
+                next_due = elapsed
+                print(
+                    f"[cpu] throughput is up after {int(elapsed)}s, CPU capture starts",
+                    flush=True,
+                )
+            if elapsed + 0.2 < next_due:
+                continue
+            try:
+                cpu, mem_pct, mem_mb, mem_total = read_cpu_mem(cfg)
+            except Exception as exc:
+                print(f"[cpu] sample failed: {exc}", flush=True)
+                continue
+            sample = CpuSample(
+                t_s=max(0, int(round(elapsed - capture_started))),
+                cpu_pct=cpu,
+                mem_used_pct=mem_pct,
+                mem_used_mb=mem_mb,
+                mem_total_mb=mem_total,
+                dl_mbps=dl_mbps,
+                ul_mbps=ul_mbps,
+            )
+            samples.append(sample)
+            next_due += poll
+            print(
+                f"  t={sample.t_s}s cpu={sample.cpu_pct}% mem={sample.mem_used_pct}% "
+                f"dl={_mbps_text(dl_mbps)}Mbps ul={_mbps_text(ul_mbps)}Mbps",
+                flush=True,
+            )
+    finally:
+        _stop_process_group(proc)
+    if not samples:
+        detail = tail[-1] if tail else "no output"
+        raise RuntimeError(f"L2 capture recorded no CPU samples ({detail})")
+    if not any(row.dl_mbps is not None or row.ul_mbps is not None for row in samples):
+        raise RuntimeError("L2 generator produced no downlink or uplink samples")
+    dl_vals = [row.dl_mbps for row in samples if row.dl_mbps is not None]
+    ul_vals = [row.ul_mbps for row in samples if row.ul_mbps is not None]
+    note = (
+        f"L2 DL {L2_DL_MBPS}M UL {L2_UL_MBPS}M {L2_FRAME_SIZE}B VLAN 21"
+        f" measured DL {_avg(dl_vals):.1f} UL {_avg(ul_vals):.1f}"
+    )
+    return samples, note
+
+
 def _check_link_state(case: CpuCase, stations: int) -> None:
     if case.link_up and stations < 1:
         raise RuntimeError(
@@ -805,7 +1004,9 @@ def run_cpu_case(
         settle_s = cfg.settle_s if changed or not cfg.manage_link else 0
         if cfg.manage_link and not changed:
             print("[cpu] SSID unchanged, capture starts without another wait", flush=True)
-        if case.throughput:
+        if case.throughput and cfg.traffic == "l2":
+            samples, note = capture_with_l2(cfg, settle_s=settle_s)
+        elif case.throughput:
             samples, note = capture_with_trex(cfg, settle_s=settle_s)
         else:
             samples = poll_cpu_mem(cfg, settle_s=settle_s)
@@ -922,6 +1123,24 @@ def _read_cpe_fw_link_local(cfg: CpuMonitorConfig) -> str:
     return ""
 
 
+def _axis_ticks(max_t: int) -> list[int]:
+    """A few x labels, far enough apart that a 20-minute axis stays readable."""
+    if max_t <= 0:
+        return [0]
+    raw_step = max_t / 5
+    step = next(
+        (item for item in (10, 15, 30, 60, 120, 180, 300, 600, 900, 1200, 1800) if item >= raw_step),
+        max(int(raw_step), 1),
+    )
+    ticks = list(range(0, max_t + 1, step))
+    if ticks[-1] != max_t:
+        if max_t - ticks[-1] < step * 0.75:
+            ticks[-1] = max_t
+        else:
+            ticks.append(max_t)
+    return ticks
+
+
 def _cpu_svg(
     series: list[tuple[str, list[CpuSample], str]],
     *,
@@ -976,12 +1195,11 @@ def _cpu_svg(
             f"<span>{escape(label)}</span></button>"
         )
         if index == 0:
-            for row in rows:
-                if row.t_s in {rows[0].t_s, rows[-1].t_s} or row.t_s % 30 == 0:
-                    grid.append(
-                        f"<text x='{x_of(row.t_s):.1f}' y='{height - 10}' text-anchor='middle' "
-                        f"font-size='16' fill='#64748b'>{row.t_s}s</text>"
-                    )
+            for tick in _axis_ticks(max_t):
+                grid.append(
+                    f"<text x='{x_of(tick):.1f}' y='{height - 10}' text-anchor='middle' "
+                    f"font-size='16' fill='#64748b'>{tick}s</text>"
+                )
     title_html = f"<div class='chart-title'>{escape(title)}</div>" if title else ""
     label = escape(title or "CPU %")
     return (
@@ -1039,12 +1257,11 @@ def _tput_svg(samples: list[CpuSample]) -> str:
             continue
         drawn = " ".join(f"{x_of(t_s):.1f},{y_of(mbps):.1f}" for t_s, mbps in points)
         lines.append(f"<polyline fill='none' stroke='{color}' stroke-width='2' points='{drawn}'/>")
-    for row in rows:
-        if row.t_s in {rows[0].t_s, rows[-1].t_s} or row.t_s % 30 == 0:
-            grid.append(
-                f"<text x='{x_of(row.t_s):.1f}' y='{height - 10}' text-anchor='middle' "
-                f"font-size='16' fill='#64748b'>{row.t_s}s</text>"
-            )
+    for tick in _axis_ticks(max_t):
+        grid.append(
+            f"<text x='{x_of(tick):.1f}' y='{height - 10}' text-anchor='middle' "
+            f"font-size='16' fill='#64748b'>{tick}s</text>"
+        )
     return (
         "<div class='chart'><div class='chart-title'>Throughput Mbps</div>"
         f"<svg viewBox='0 0 {width} {height}' width='100%' role='img' aria-label='Throughput Mbps'>"
@@ -1219,9 +1436,15 @@ def write_cpu_report(cfg: CpuMonitorConfig, results: list[CpuCaseResult]) -> Pat
     ]]
     summary_rows: list[str] = []
     detail_blocks: list[str] = []
-    single = len(results) == 1
+    # A partial run is numbered from 1 in the order it ran. The catalog
+    # numbers (5 and 6 for the throughput cases) stay only when every case ran.
+    renumber = len(results) != len(CASES)
+    shown_ids = [
+        str(index + 1) if renumber else result.case.scenario
+        for index, result in enumerate(results)
+    ]
     for index, result in enumerate(results):
-        shown = "1" if single else result.case.scenario
+        shown = shown_ids[index]
         cpu_vals = [row.cpu_pct for row in result.samples]
         mem_vals = [row.mem_used_pct for row in result.samples]
         status = "PASS" if result.ok else "FAIL"
@@ -1311,14 +1534,14 @@ def write_cpu_report(cfg: CpuMonitorConfig, results: list[CpuCaseResult]) -> Pat
     overview = _cpu_svg(
         [
             (
-                f"{'1' if single else result.case.scenario}. {result.case.title}",
+                f"{shown_ids[index]}. {result.case.title}",
                 result.samples,
                 _CASE_COLORS[index % len(_CASE_COLORS)],
             )
             for index, result in enumerate(results)
         ],
         title="",
-        scenario_ids=["1" if single else result.case.scenario for result in results],
+        scenario_ids=shown_ids,
     )
     sampled_for = max(
         (row.t_s for result in results for row in result.samples),
