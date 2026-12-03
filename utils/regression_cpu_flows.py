@@ -42,6 +42,7 @@ IPERF_DL_MBPS = 100
 IPERF_UL_MBPS = 100
 _UCI_SSID_RE = re.compile(r"^(wireless\.\S+?)\.ssid='([^']*)'")
 _UCI_KEY_RE = re.compile(r"^wireless\.[A-Za-z0-9_@\[\].-]+$")
+_IPERF_RATE_RE = re.compile(r"([\d.]+)\s+([KMG])bits/sec", re.I)
 
 
 @dataclass
@@ -92,6 +93,8 @@ class CpuSample:
     mem_used_pct: float
     mem_used_mb: float
     mem_total_mb: float
+    dl_mbps: float | None = None
+    ul_mbps: float | None = None
 
 
 @dataclass
@@ -288,12 +291,53 @@ def read_station_count(cfg: CpuMonitorConfig) -> int:
     return int(numbers[-1])
 
 
+def _mbps_from_iperf(raw: str) -> float | None:
+    """Latest iperf interval, converted to Mbps."""
+    found: float | None = None
+    for line in raw.splitlines():
+        match = _IPERF_RATE_RE.search(line)
+        if not match:
+            continue
+        number = float(match.group(1))
+        scale = {"K": 0.001, "M": 1.0, "G": 1000.0}[match.group(2).upper()]
+        found = number * scale
+    return found
+
+
+def read_throughput_mbps(cfg: CpuMonitorConfig) -> tuple[float | None, float | None]:
+    """Downlink and uplink from the latest iperf interval on each sender."""
+    try:
+        dl_raw = ssh_device(
+            cfg,
+            cfg.bts_ip,
+            "tail -n 8 /tmp/reg_cpu_iperf.log 2>/dev/null || true",
+            timeout_s=20,
+        )
+        ul_raw = ssh_device(
+            cfg,
+            cfg.cpe_ip,
+            "tail -n 8 /tmp/reg_cpu_iperf_ul.log 2>/dev/null || true",
+            timeout_s=20,
+        )
+    except (RuntimeError, subprocess.TimeoutExpired):
+        return None, None
+    return _mbps_from_iperf(dl_raw), _mbps_from_iperf(ul_raw)
+
+
+def _mbps_text(value: float | None) -> str:
+    return "—" if value is None else f"{value:.1f}"
+
+
 def poll_cpu_mem(
     cfg: CpuMonitorConfig,
     *,
     settle_s: int | None = None,
+    throughput: bool = False,
 ) -> list[CpuSample]:
-    """One SNMP sample every poll_s across duration_s, after settle_s is left unrecorded."""
+    """One SNMP sample every poll_s across duration_s, after settle_s is left unrecorded.
+
+    Throughput cases also record the latest downlink and uplink Mbps at each sample.
+    """
     poll = max(1, int(cfg.poll_s))
     duration = max(poll, int(cfg.duration_s))
     settle = max(0, int(cfg.settle_s if settle_s is None else settle_s))
@@ -306,6 +350,7 @@ def poll_cpu_mem(
     for index in range(points):
         elapsed = time.monotonic() - t0
         cpu, mem_pct, mem_mb, mem_total = read_cpu_mem(cfg)
+        dl_mbps, ul_mbps = read_throughput_mbps(cfg) if throughput else (None, None)
         samples.append(
             CpuSample(
                 t_s=max(0, int(round(elapsed))),
@@ -313,11 +358,16 @@ def poll_cpu_mem(
                 mem_used_pct=mem_pct,
                 mem_used_mb=mem_mb,
                 mem_total_mb=mem_total,
+                dl_mbps=dl_mbps,
+                ul_mbps=ul_mbps,
             )
         )
+        traffic = ""
+        if throughput:
+            traffic = f" dl={_mbps_text(dl_mbps)}Mbps ul={_mbps_text(ul_mbps)}Mbps"
         print(
             f"  t={samples[-1].t_s}s cpu={samples[-1].cpu_pct}% "
-            f"mem={samples[-1].mem_used_pct}%",
+            f"mem={samples[-1].mem_used_pct}%{traffic}",
             flush=True,
         )
         if index + 1 < points:
@@ -601,14 +651,15 @@ def start_throughput(cfg: CpuMonitorConfig) -> None:
     ssh_device(
         cfg,
         cfg.cpe_ip,
-        f"(trap '' HUP; iperf3 -s -p {IPERF_PORT}) >/tmp/reg_cpu_iperf_s.log 2>&1 & echo STARTED",
+            f"(trap '' HUP; iperf3 -s -p {IPERF_PORT} -i 1 --forceflush) "
+            ">/tmp/reg_cpu_iperf_s.log 2>&1 & echo STARTED",
         timeout_s=20,
     )
     ssh_device(
         cfg,
         cfg.bts_ip,
         (
-            f"(trap '' HUP; iperf3 -s -p {IPERF_UL_PORT}) "
+            f"(trap '' HUP; iperf3 -s -p {IPERF_UL_PORT} -i 1 --forceflush) "
             ">/tmp/reg_cpu_iperf_ul_s.log 2>&1 & echo STARTED"
         ),
         timeout_s=20,
@@ -617,8 +668,8 @@ def start_throughput(cfg: CpuMonitorConfig) -> None:
         cfg,
         cfg.bts_ip,
         (
-            f"(trap '' HUP; iperf3 -c {cfg.cpe_ip} -p {IPERF_PORT} -b {IPERF_DL_MBPS}M -t {seconds}) "
-            ">/tmp/reg_cpu_iperf.log 2>&1 & echo STARTED"
+            f"(trap '' HUP; iperf3 -c {cfg.cpe_ip} -p {IPERF_PORT} -b {IPERF_DL_MBPS}M "
+            f"-i 1 -t {seconds} --forceflush) >/tmp/reg_cpu_iperf.log 2>&1 & echo STARTED"
         ),
         timeout_s=20,
     )
@@ -626,8 +677,8 @@ def start_throughput(cfg: CpuMonitorConfig) -> None:
         cfg,
         cfg.cpe_ip,
         (
-            f"(trap '' HUP; iperf3 -c {cfg.bts_ip} -p {IPERF_UL_PORT} -b {IPERF_UL_MBPS}M -t {seconds}) "
-            ">/tmp/reg_cpu_iperf_ul.log 2>&1 & echo STARTED"
+            f"(trap '' HUP; iperf3 -c {cfg.bts_ip} -p {IPERF_UL_PORT} -b {IPERF_UL_MBPS}M "
+            f"-i 1 -t {seconds} --forceflush) >/tmp/reg_cpu_iperf_ul.log 2>&1 & echo STARTED"
         ),
         timeout_s=20,
     )
@@ -750,7 +801,7 @@ def run_cpu_case(
         settle_s = cfg.settle_s if changed or not cfg.manage_link else 0
         if cfg.manage_link and not changed:
             print("[cpu] SSID unchanged, capture starts without another wait", flush=True)
-        samples = poll_cpu_mem(cfg, settle_s=settle_s)
+        samples = poll_cpu_mem(cfg, settle_s=settle_s, throughput=case.throughput)
         stations = read_station_count(cfg)
         print(f"[cpu] stations {stations}", flush=True)
         if cfg.manage_link:
@@ -949,6 +1000,72 @@ def _cpu_svg(
     )
 
 
+def _tput_svg(samples: list[CpuSample]) -> str:
+    """Downlink and uplink Mbps across the same capture as the CPU samples."""
+    rows = [row for row in samples if row.dl_mbps is not None or row.ul_mbps is not None]
+    if not rows:
+        return ""
+    width, height = 760, 280
+    left, right, top, bottom = 58, 18, 36, 48
+    plot_w = width - left - right
+    plot_h = height - top - bottom
+    max_t = max(row.t_s for row in rows) or 1
+    observed = [value for row in rows for value in (row.dl_mbps, row.ul_mbps) if value is not None]
+    max_rate = max(100.0, max(observed) if observed else 100.0)
+
+    def x_of(t_s: int) -> float:
+        return left + (t_s / max_t) * plot_w
+
+    def y_of(mbps: float) -> float:
+        return top + (1.0 - (max(0.0, mbps) / max_rate)) * plot_h
+
+    grid: list[str] = []
+    for mbps in (0, max_rate / 2, max_rate):
+        y = y_of(mbps)
+        grid.append(
+            f"<line x1='{left}' y1='{y:.1f}' x2='{width - right}' y2='{y:.1f}' stroke='#e2e8f0'/>"
+            f"<text x='{left - 8}' y='{y + 4:.1f}' text-anchor='end' font-size='16' fill='#64748b'>"
+            f"{mbps:.0f}</text>"
+        )
+    target_y = y_of(100.0)
+    grid.append(
+        f"<line x1='{left}' y1='{target_y:.1f}' x2='{width - right}' y2='{target_y:.1f}' "
+        "stroke='#94a3b8' stroke-dasharray='4 4'/>"
+    )
+    lines: list[str] = []
+    for label, color, attr in (("DL", "#2563eb", "dl_mbps"), ("UL", "#d97706", "ul_mbps")):
+        points = [
+            (row.t_s, getattr(row, attr))
+            for row in rows
+            if getattr(row, attr) is not None
+        ]
+        if not points:
+            continue
+        drawn = " ".join(f"{x_of(t_s):.1f},{y_of(mbps):.1f}" for t_s, mbps in points)
+        lines.append(f"<polyline fill='none' stroke='{color}' stroke-width='2' points='{drawn}'/>")
+    for row in rows:
+        if row.t_s in {rows[0].t_s, rows[-1].t_s} or row.t_s % 30 == 0:
+            grid.append(
+                f"<text x='{x_of(row.t_s):.1f}' y='{height - 10}' text-anchor='middle' "
+                f"font-size='16' fill='#64748b'>{row.t_s}s</text>"
+            )
+    return (
+        "<div class='chart'><div class='chart-title'>Throughput Mbps</div>"
+        f"<svg viewBox='0 0 {width} {height}' width='100%' role='img' aria-label='Throughput Mbps'>"
+        + "".join(grid)
+        + f"<text x='{left}' y='{top - 8}' font-size='16' fill='#64748b'>Mbps</text>"
+        + "".join(lines)
+        + "</svg><div class='legend'>"
+        "<span class='legend-item'><span class='swatch' style='background:#2563eb'></span>"
+        "<span>Downlink</span></span>"
+        "<span class='legend-item'><span class='swatch' style='background:#d97706'></span>"
+        "<span>Uplink</span></span>"
+        "<span class='legend-item'><span class='swatch' style='background:#94a3b8'></span>"
+        "<span>100 Mbps target</span></span>"
+        "</div></div>"
+    )
+
+
 _CPU_EXTRA_CSS = """
     .hero-shell {
       background: linear-gradient(135deg, #0f172a 0%, #1e3a8a 60%, #2563eb 100%);
@@ -1100,7 +1217,10 @@ def write_cpu_report(cfg: CpuMonitorConfig, results: list[CpuCaseResult]) -> Pat
     passed = sum(1 for result in results if result.ok)
     failed = len(results) - passed
     pass_cls = "ok" if failed == 0 and results else "bad" if passed == 0 else "warn"
-    csv_rows = [["case", "scenario", "title", "t_s", "cpu_pct", "mem_used_pct", "mem_used_mb", "mem_total_mb", "stations"]]
+    csv_rows = [[
+        "case", "scenario", "title", "t_s", "cpu_pct", "mem_used_pct",
+        "mem_used_mb", "mem_total_mb", "dl_mbps", "ul_mbps", "stations",
+    ]]
     summary_rows: list[str] = []
     detail_blocks: list[str] = []
     for index, result in enumerate(results):
@@ -1118,6 +1238,10 @@ def write_cpu_report(cfg: CpuMonitorConfig, results: list[CpuCaseResult]) -> Pat
         page = "Open" if result.case.webpage_open else "Closed"
         traffic = "Yes" if result.case.throughput else "No"
         sta_txt = "—" if result.stations is None else str(result.stations)
+        dl_vals = [row.dl_mbps for row in result.samples if row.dl_mbps is not None]
+        ul_vals = [row.ul_mbps for row in result.samples if row.ul_mbps is not None]
+        dl_txt = f"{_avg(dl_vals):.1f}" if dl_vals else "—"
+        ul_txt = f"{_avg(ul_vals):.1f}" if ul_vals else "—"
         summary_rows.append(
             f"<tr class='{row_cls} scenario-jump' data-scenario='{escape(result.case.scenario)}'>"
             f"<td class='mono'>{escape(result.case.scenario)}</td>"
@@ -1125,6 +1249,8 @@ def write_cpu_report(cfg: CpuMonitorConfig, results: list[CpuCaseResult]) -> Pat
             f"<td>{link}</td><td>{page}</td><td>{traffic}</td>"
             f"<td class='mono'>{cpu_txt}</td>"
             f"<td class='mono'>{mem_txt}</td>"
+            f"<td class='mono'>{dl_txt}</td>"
+            f"<td class='mono'>{ul_txt}</td>"
             f"<td class='mono'>{sta_txt}</td>"
             f"<td>{_status_pill(status)}</td>"
             "</tr>"
@@ -1141,6 +1267,8 @@ def write_cpu_report(cfg: CpuMonitorConfig, results: list[CpuCaseResult]) -> Pat
                 row.mem_used_pct,
                 row.mem_used_mb,
                 row.mem_total_mb,
+                "" if row.dl_mbps is None else row.dl_mbps,
+                "" if row.ul_mbps is None else row.ul_mbps,
                 "" if result.stations is None else result.stations,
             ])
             mem_cell = f"<td class='mono'>{row.mem_used_mb}</td>" if show_mem_mb else ""
@@ -1148,6 +1276,8 @@ def write_cpu_report(cfg: CpuMonitorConfig, results: list[CpuCaseResult]) -> Pat
                 "<tr>"
                 f"<td class='mono'>{row.t_s}</td><td class='mono'>{row.cpu_pct}</td>"
                 f"<td class='mono'>{row.mem_used_pct}</td>{mem_cell}"
+                f"<td class='mono'>{_mbps_text(row.dl_mbps)}</td>"
+                f"<td class='mono'>{_mbps_text(row.ul_mbps)}</td>"
                 "</tr>"
             )
         color = _CASE_COLORS[index % len(_CASE_COLORS)]
@@ -1156,21 +1286,26 @@ def write_cpu_report(cfg: CpuMonitorConfig, results: list[CpuCaseResult]) -> Pat
             title="",
             scenario_ids=[result.case.scenario],
         )
+        tput_chart = _tput_svg(result.samples)
         note = f"<p>{escape(result.iperf_note)}</p>" if result.iperf_note else ""
         err = f"<p class='note-fail'>{escape(result.error)}</p>" if result.error else ""
         mem_head = "<th>Mem MB</th>" if show_mem_mb else ""
+        tput_meta = ""
+        if dl_vals or ul_vals:
+            tput_meta = f" · DL {escape(dl_txt)} / UL {escape(ul_txt)} Mbps"
         detail_blocks.append(
             f"<details class='scenario span-12' id='scenario-{escape(result.case.scenario)}'>"
             f"<summary>"
             f"<span class='scenario-title'><span class='swatch' style='background:{color}'></span>"
             f"Scenario {escape(result.case.scenario)} — {escape(result.case.title)}</span>"
-            f"<span class='scenario-meta'>CPU {escape(cpu_txt)}% · mem {escape(mem_txt)}% "
-            f"· sta {escape(sta_txt)} {_status_pill(status)}</span>"
+            f"<span class='scenario-meta'>CPU {escape(cpu_txt)}% · mem {escape(mem_txt)}%"
+            f"{tput_meta} · sta {escape(sta_txt)} {_status_pill(status)}</span>"
             f"</summary>"
-            f"<div class='scenario-body'>{note}{err}{chart}"
+            f"<div class='scenario-body'>{note}{err}{chart}{tput_chart}"
             f"<details class='samples'><summary>Samples ({len(result.samples)})</summary>"
             f"<div class='table-scroll'><table class='data-table'>"
-            f"<thead><tr><th>t (s)</th><th>CPU %</th><th>Mem %</th>{mem_head}</tr></thead>"
+            f"<thead><tr><th>t (s)</th><th>CPU %</th><th>Mem %</th>{mem_head}"
+            f"<th>DL Mbps</th><th>UL Mbps</th></tr></thead>"
             f"<tbody>{''.join(sample_rows)}</tbody></table></div></details></div></details>"
         )
     with csv_path.open("w", newline="", encoding="utf-8") as handle:
@@ -1304,7 +1439,8 @@ def write_cpu_report(cfg: CpuMonitorConfig, results: list[CpuCaseResult]) -> Pat
           <thead>
             <tr>
               <th>#</th><th>Condition</th><th>Link</th><th>Page</th><th>Throughput</th>
-              <th>CPU min / avg / max %</th><th>Mem avg %</th><th>Stations</th><th>Result</th>
+              <th>CPU min / avg / max %</th><th>Mem avg %</th>
+              <th>DL avg Mbps</th><th>UL avg Mbps</th><th>Stations</th><th>Result</th>
             </tr>
           </thead>
           <tbody>
