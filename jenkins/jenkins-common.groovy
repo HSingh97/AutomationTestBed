@@ -415,8 +415,7 @@ def sendSenaoPipelineTelegram(Map cfg) {
             lines << link
         }
         def full = lines.join('\n')
-        telegramDeliver(full, hasReport ? reportFile : '', true, false, false, '')
-        telegramDeliver(full, '', false, true, true, telegramMessageId())
+        telegramDeliver(full, hasReport ? reportFile : '', true, true, true, telegramMessageId())
         def remembered = [:]
         if (firmware) {
             remembered.fw = firmware

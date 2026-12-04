@@ -128,6 +128,7 @@ def main() -> None:
                 print(f"Telegram: failed for {chat_id} (HTTP {code})")
 
     if to_group and group:
+        edited = False
         if edit_id:
             payload = {
                 "chat_id": group,
@@ -141,8 +142,18 @@ def main() -> None:
             code, _body = post("editMessageText", payload)
             if code == 200:
                 print(f"Telegram: updated {edit_id}")
-                return
-            print(f"Telegram: edit failed for {edit_id}, sending a new message")
+                edited = True
+            else:
+                print(f"Telegram: edit failed for {edit_id}, sending a new message")
+        if report_path and report_path.is_file():
+            code, _body = send_document(group, report_path, text)
+            if code == 200:
+                print(f"Telegram: sent report to group {group}")
+            else:
+                print(f"Telegram: report failed for group {group} (HTTP {code})")
+            return
+        if edited:
+            return
         code, body = send_text(group, text, keyboard)
         if code == 200:
             message_id = (body.get("result") or {}).get("message_id")

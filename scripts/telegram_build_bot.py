@@ -575,6 +575,23 @@ def link_user(jenkins_id: str, chat_id: int) -> str:
     return f"HTML reports for builds started by <b>{esc(jenkins_id)}</b> will come to this chat."
 
 
+def mention(user: dict) -> str:
+    name = user.get("first_name") or "there"
+    username = user.get("username")
+    user_id = user.get("id")
+    if username:
+        return f"@{username}"
+    if user_id:
+        return f'<a href="tg://user?id={user_id}">{esc(name)}</a>'
+    return esc(name)
+
+
+def address(chat: dict, user: dict, body: str) -> str:
+    if (chat or {}).get("type") in {"group", "supergroup"}:
+        return f"Hi {mention(user or {})},\n\n{body}"
+    return body
+
+
 def reply(chat_id: int, text: str) -> None:
     telegram("sendMessage", {
         "chat_id": chat_id,
@@ -598,24 +615,27 @@ def handle(message: dict) -> None:
         return
     parts = (message.get("text") or "").strip().split()
     command = command_of(message.get("text") or "")
+    body = ""
     if command == "/status":
-        reply(chat_id, status_html())
+        body = status_html()
     elif command == "/queue":
-        reply(chat_id, queue_html())
+        body = queue_html()
     elif command == "/stands":
-        reply(chat_id, stands_html())
+        body = stands_html()
     elif command == "/last":
-        reply(chat_id, last_html(parts[1] if len(parts) > 1 else ""))
+        body = last_html(parts[1] if len(parts) > 1 else "")
     elif command == "/help":
-        reply(chat_id, help_html())
+        body = help_html()
     elif command == "/link":
         if chat.get("type") != "private":
-            reply(chat_id, "Send /link in a private chat with the bot.")
-            return
-        argument = parts[1] if len(parts) > 1 else ""
-        reply(chat_id, link_user(argument, int(chat_id)))
+            body = "Send /link in a private chat with the bot."
+        else:
+            argument = parts[1] if len(parts) > 1 else ""
+            body = link_user(argument, int(chat_id))
     elif command == "/start":
-        reply(chat_id, help_html())
+        body = help_html()
+    if body:
+        reply(chat_id, address(chat, message.get("from") or {}, body))
 
 
 def handle_callback(query: dict) -> None:
@@ -627,9 +647,11 @@ def handle_callback(query: dict) -> None:
             print(f"callback answer failed: {exc}", flush=True)
     if (query.get("data") or "") != "status":
         return
-    chat_id = ((query.get("message") or {}).get("chat") or {}).get("id")
+    message = query.get("message") or {}
+    chat = message.get("chat") or {}
+    chat_id = chat.get("id")
     if chat_id is not None:
-        reply(int(chat_id), status_html())
+        reply(int(chat_id), address(chat, query.get("from") or {}, status_html()))
 
 
 def register_commands() -> None:
