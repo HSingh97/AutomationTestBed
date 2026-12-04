@@ -196,6 +196,13 @@ pipeline {
                     echo "Recovery:       ${env.RECOVERY_PROFILE_NAME}"
                     echo 'Backups:        config/backup-UBR650-bts.tar.gz, config/backup-UBR650-cpe.tar.gz'
                     echo '----------------------------------------'
+                    def senao = load 'jenkins/jenkins-common.groovy'
+                    senao.notifyBuildStarted([
+                        subjectPrefix: 'UBR Validation',
+                        stand: 'test-qa-lab-01',
+                        plan: "${selected.size()} suites · ${env.SUITES}",
+                        expectedSeconds: 0,
+                    ])
                 }
             }
         }

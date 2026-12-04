@@ -303,6 +303,14 @@ pipeline {
                     echo "TRex server: ${trexIp}"
                     echo 'Radio:       qa-lab-01 bench profile'
                     echo '------------------------------------------'
+                    def cells = bandwidths.size() * mcsList.size()
+                    def senao = load 'jenkins/jenkins-common.groovy'
+                    senao.notifyBuildStarted([
+                        subjectPrefix: 'UBR Performance Throughput',
+                        stand: 'test-qa-lab-01',
+                        plan: "${cells} runs · ${seconds}s each",
+                        expectedSeconds: cells * (seconds + 60) + 180,
+                    ])
                 }
             }
         }

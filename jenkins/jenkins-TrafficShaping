@@ -98,6 +98,18 @@ pipeline {
                     echo "Stability:   ${stabilityText}s"
                     echo "TRex server: ${trexIp}"
                     echo '------------------------------------------'
+                    def etaText = sh(
+                        script: "PYTHONPATH=. python3 -c \"from traffic.shaping_cases import resolve_cases, suite_seconds; print(suite_seconds(resolve_cases('all'), 10, ${stabilityText}))\"",
+                        returnStdout: true
+                    ).trim()
+                    def expected = (etaText ==~ /[0-9]+/ ? etaText as int : 0) + 180
+                    def senao = load 'jenkins/jenkins-common.groovy'
+                    senao.notifyBuildStarted([
+                        subjectPrefix: 'UBR Traffic Shaping',
+                        stand: 'test-qa-lab-01',
+                        plan: "all cases · stability ${stabilityText}s",
+                        expectedSeconds: expected,
+                    ])
                 }
             }
         }

@@ -60,6 +60,13 @@ pipeline {
                     echo "Stop on fail:   ${params.STOP_ON_FAIL}"
                     echo 'Report:         Senao_Sanity_<build>_Report_<date>.html (plan sheet)'
                     echo '----------------------------------------'
+                    def senao = load 'jenkins/jenkins-common.groovy'
+                    senao.notifyBuildStarted([
+                        subjectPrefix: 'Senao Sanity',
+                        stand: env.TARGET_STAND,
+                        plan: params.START_FROM ? "from ${params.START_FROM}" : 'full plan sheet',
+                        expectedSeconds: 0,
+                    ])
                 }
             }
         }

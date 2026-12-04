@@ -161,7 +161,272 @@ def sendSenaoPipelineEmail(Map cfg) {
     if (!attachments.isEmpty()) {
         mailParams.attachmentsPattern = attachments.join(',')
     }
-    emailext(mailParams)
+    try {
+        emailext(mailParams)
+    } finally {
+        sendSenaoPipelineTelegram(cfg)
+    }
+}
+
+def cpuPlanText(String caseIds, String duration) {
+    def names = [
+        '1': 'no link, webpage closed',
+        '2': 'link up, webpage closed',
+        '3': 'no link, webpage open',
+        '4': 'link up, webpage open',
+        '5': 'webpage open, throughput',
+        '6': 'webpage closed, throughput',
+    ]
+    def words = []
+    for (id in (caseIds ?: '').split(',')) {
+        def key = id.trim()
+        if (key) {
+            words << (names[key] ?: key)
+        }
+    }
+    def shown = words ? words.join(', then ') : 'no cases'
+    return duration ? "${shown} · ${duration} each" : shown
+}
+
+def telegramHtml(String value) {
+    return (value ?: '')
+        .replace('&', '&amp;')
+        .replace('<', '&lt;')
+        .replace('>', '&gt;')
+}
+
+def telegramSpan(int seconds) {
+    def total = Math.max(seconds, 0)
+    def hours = (int) (total / 3600)
+    def mins = (int) ((total % 3600) / 60)
+    if (hours > 0 && mins > 0) {
+        return "${hours} h ${mins} min"
+    }
+    if (hours > 0) {
+        return "${hours} h"
+    }
+    if (total >= 60) {
+        return "${mins} min"
+    }
+    return "${total} s"
+}
+
+def telegramClock(Date when) {
+    return when.format('HH:mm', TimeZone.getTimeZone('Asia/Kolkata')) + ' IST'
+}
+
+def telegramMark(String result) {
+    def value = (result ?: '').toUpperCase()
+    if (value == 'SUCCESS') {
+        return '✅'
+    }
+    if (value == 'FAILURE' || value == 'UNSTABLE' || value == 'ABORTED') {
+        return '❌'
+    }
+    return '▶️'
+}
+
+def telegramLink() {
+    def buildUrl = env.BUILD_URL ?: ''
+    return buildUrl ? "<a href=\"${telegramHtml(buildUrl)}\">Open build</a>" : ''
+}
+
+def telegramDescription(Map updates) {
+    def keys = ['expected_s', 'tg_msg', 'fw']
+    def values = [:]
+    for (token in (currentBuild.description ?: '').tokenize(' ')) {
+        def parts = token.split('=', 2)
+        if (parts.size() == 2 && keys.contains(parts[0])) {
+            values[parts[0]] = parts[1]
+        }
+    }
+    updates.each { key, value ->
+        if (value) {
+            values[key.toString()] = value.toString()
+        }
+    }
+    def tokens = []
+    for (key in keys) {
+        if (values[key]) {
+            tokens << "${key}=${values[key]}"
+        }
+    }
+    currentBuild.description = tokens.join(' ')
+}
+
+def telegramMessageId() {
+    def matcher = (currentBuild.description ?: '') =~ /tg_msg=(\d+)/
+    return matcher ? matcher[0][1] : ''
+}
+
+def telegramFailureLine() {
+    def result = currentBuild.currentResult ?: 'SUCCESS'
+    if (result == 'SUCCESS') {
+        return ''
+    }
+    try {
+        def lines = currentBuild.rawBuild.getLog(200)
+        for (int index = lines.size() - 1; index >= 0; index--) {
+            def text = lines[index].toString()
+            if (text.contains('ERROR:') || text.contains('FAIL:')) {
+                return text.replaceAll(/\u001B\[[0-9;]*m/, '').take(240).trim()
+            }
+        }
+    } catch (Exception ignored) {
+        return ''
+    }
+    return ''
+}
+
+def telegramFirmware(String reportFile) {
+    if (!reportFile || !fileExists(reportFile)) {
+        return ''
+    }
+    def matcher = readFile(reportFile) =~ /BTS FW ([^<]+)/
+    return matcher ? matcher[0][1].trim() : ''
+}
+
+// Report chats are telegram-chat-ids. A starter who has sent /link is added
+// from telegram-user-chats. The group card is one message, edited when the build ends.
+def telegramDeliver(String text, String reportFile, boolean toReport, boolean toGroup, boolean keyboard, String editId) {
+    writeFile file: '.telegram-status.txt', text: text
+    withEnv([
+        "TG_REPORT=${reportFile ?: ''}",
+        "TG_TO_REPORT=${toReport}",
+        "TG_TO_GROUP=${toGroup}",
+        "TG_KEYBOARD=${keyboard}",
+        "TG_EDIT_ID=${editId ?: ''}",
+        "TG_STARTER=${resolveUserEmail().id ?: ''}",
+    ]) {
+        withCredentials([
+            string(credentialsId: 'telegram-bot-token', variable: 'TG_TOKEN'),
+            string(credentialsId: 'telegram-chat-ids', variable: 'TG_CHATS'),
+            string(credentialsId: 'telegram-group-chat-id', variable: 'TG_GROUP'),
+            string(credentialsId: 'telegram-user-chats', variable: 'TG_USER_CHATS'),
+        ]) {
+            sh 'python3 jenkins/telegram_send.py'
+        }
+    }
+}
+
+def notifyBuildStarted(Map cfg) {
+    try {
+        def user = resolveUserEmail()
+        def seconds = (cfg.expectedSeconds ?: 0) as int
+        def stand = (cfg.stand ?: env.TARGET_STAND ?: '').toString()
+        def title = cfg.subjectPrefix ?: 'UBR build'
+        def plan = (cfg.plan ?: '').toString()
+        if (plan) {
+            writeFile file: '.telegram-plan.txt', text: plan
+        }
+        def lines = [
+            "${telegramMark('RUNNING')} <b>${telegramHtml(title)}</b>",
+            "<code>RUNNING</code>",
+            "",
+            "<b>Build</b>",
+            telegramHtml(currentBuild.fullDisplayName ?: ''),
+            "<b>Started by</b>",
+            telegramHtml(user.name),
+        ]
+        if (stand) {
+            lines << "<b>Stand</b>"
+            lines << telegramHtml(stand)
+        }
+        if (plan) {
+            lines << "<b>Plan</b>"
+            lines << telegramHtml(plan)
+        }
+        if (seconds > 0) {
+            def finish = new Date(new Date().time + (seconds * 1000L))
+            lines << "<b>Expected</b>"
+            lines << "about ${telegramSpan(seconds)}"
+            lines << "<b>Finish</b>"
+            lines << "around ${telegramClock(finish)}"
+        } else {
+            lines << "<b>Expected</b>"
+            lines << "varies with what was ticked"
+        }
+        def link = telegramLink()
+        if (link) {
+            lines << ""
+            lines << link
+        }
+        telegramDeliver(lines.join('\n'), '', false, true, true, '')
+        def messageId = fileExists('.telegram-message-id') ? readFile('.telegram-message-id').trim() : ''
+        def remembered = [:]
+        if (seconds > 0) {
+            remembered.expected_s = seconds
+        }
+        if (messageId ==~ /[0-9]+/) {
+            remembered.tg_msg = messageId
+        }
+        if (remembered) {
+            telegramDescription(remembered)
+        }
+    } catch (Exception exc) {
+        echo "Telegram start notice failed: ${exc.message}"
+    }
+}
+
+def sendSenaoPipelineTelegram(Map cfg) {
+    try {
+        def user = resolveUserEmail()
+        def result = currentBuild.currentResult ?: 'UNKNOWN'
+        def stand = (env.TARGET_STAND ?: '').toString()
+        def title = cfg.subjectPrefix ?: cfg.reportTitle ?: 'UBR build'
+        def tookSeconds = currentBuild.duration ? (int) (currentBuild.duration / 1000L) : 0
+        def reportFile = (cfg.reportFile ?: '') as String
+        def hasReport = reportFile && fileExists(reportFile)
+        def firmware = telegramFirmware(hasReport ? reportFile : '')
+        def failure = telegramFailureLine()
+        def plan = fileExists('.telegram-plan.txt') ? readFile('.telegram-plan.txt').trim() : ''
+        def lines = [
+            "${telegramMark(result)} <b>${telegramHtml(title)}</b>",
+            "<code>${telegramHtml(result)}</code>",
+            "",
+            "<b>Build</b>",
+            telegramHtml(currentBuild.fullDisplayName ?: ''),
+            "<b>Started by</b>",
+            telegramHtml(user.name),
+        ]
+        if (stand) {
+            lines << "<b>Stand</b>"
+            lines << telegramHtml(stand)
+        }
+        if (plan) {
+            lines << "<b>Plan</b>"
+            lines << telegramHtml(plan)
+        }
+        if (firmware) {
+            lines << "<b>Firmware</b>"
+            lines << telegramHtml(firmware)
+        }
+        if (tookSeconds > 0) {
+            lines << "<b>Took</b>"
+            lines << telegramSpan(tookSeconds)
+        }
+        if (failure) {
+            lines << "<b>Error</b>"
+            lines << telegramHtml(failure)
+        }
+        def link = telegramLink()
+        if (link) {
+            lines << ""
+            lines << link
+        }
+        def full = lines.join('\n')
+        telegramDeliver(full, hasReport ? reportFile : '', true, false, false, '')
+        telegramDeliver(full, '', false, true, true, telegramMessageId())
+        def remembered = [:]
+        if (firmware) {
+            remembered.fw = firmware
+        }
+        if (remembered) {
+            telegramDescription(remembered)
+        }
+    } catch (Exception exc) {
+        echo "Telegram notification failed: ${exc.message}"
+    }
 }
 
 return this

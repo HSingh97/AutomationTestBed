@@ -86,6 +86,19 @@ pipeline {
                     echo "Bandwidth:  ${bandwidths}"
                     echo "Channels:   ${channels}"
                     echo '------------------------------------------'
+                    def bandwidthCount = bandwidths.split(',').size()
+                    def channelCount = channels == 'all' ? 0 : channels.split(',').findAll { it.trim() }.size()
+                    def expected = channelCount > 0 ? bandwidthCount * channelCount * 300 + 180 : 0
+                    def plan = channelCount > 0
+                        ? "${bandwidths} · ${channelCount} channels"
+                        : "${bandwidths} · all channels"
+                    def senao = load 'jenkins/jenkins-common.groovy'
+                    senao.notifyBuildStarted([
+                        subjectPrefix: 'UBR Channel Connectivity',
+                        stand: params.TARGET_STAND,
+                        plan: plan,
+                        expectedSeconds: expected,
+                    ])
                 }
             }
         }

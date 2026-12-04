@@ -152,6 +152,16 @@ pipeline {
                     if (reachable != 0) {
                         error("BTS ${btsIp} is not reachable from ${env.NODE_NAME}. The CPU test runs on this node only.")
                     }
+                    def caseList = selectedCases().split(',')
+                    def throughputCount = caseList.count { it in ['5', '6'] }
+                    def expected = 180 + caseList.size() * (recordSeconds + settle) + throughputCount * 40
+                    def senao = load 'jenkins/jenkins-common.groovy'
+                    senao.notifyBuildStarted([
+                        subjectPrefix: 'UBR CPU Utilization',
+                        stand: params.TARGET_STAND,
+                        plan: senao.cpuPlanText(caseList.join(','), params.Duration.toString()),
+                        expectedSeconds: expected,
+                    ])
                 }
             }
         }

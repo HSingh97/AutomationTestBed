@@ -322,6 +322,23 @@ pipeline {
                     echo "Firmware:       ${selected.contains('REG_03') ? 'uploaded image -> uploads/firmware_upload.bin' : '(not used)'}"
                     echo 'Report:         reports/artifacts/Regression_Report.html'
                     echo '----------------------------------------'
+                    def expected = 300
+                    if (selected.contains('REG_01')) {
+                        expected += (cycleCount('Soft reboot cycles') as int) * 240
+                    }
+                    if (selected.contains('REG_02')) {
+                        expected += (cycleCount('Network reset cycles') as int) * 240
+                    }
+                    if (selected.contains('REG_03')) {
+                        expected += (cycleCount('Firmware cycles') as int) * 720
+                    }
+                    def senao = load 'jenkins/jenkins-common.groovy'
+                    senao.notifyBuildStarted([
+                        subjectPrefix: 'UBR Stability Regression',
+                        stand: stand,
+                        plan: env.REGRESSION_SELECTED_SUMMARY,
+                        expectedSeconds: expected,
+                    ])
                 }
             }
         }
