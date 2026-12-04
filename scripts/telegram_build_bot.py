@@ -26,6 +26,11 @@ STATE_DIR = Path(os.environ.get("TELEGRAM_STATE_DIR", str(Path.home() / ".config
 OFFSET_PATH = STATE_DIR / "offset"
 ALERTS_PATH = STATE_DIR / "alerts.json"
 GROUP_CHAT = os.environ.get("TELEGRAM_GROUP_CHAT_ID", "").strip()
+NOTIFY_JOBS = {
+    "CPU Utilization",
+    "Channel Connectivity",
+    "Throughput Test - Trex",
+}
 JOB_ALIASES = {
     "cpu": "CPU Utilization",
     "l2": "CPU Utilization L2",
@@ -476,6 +481,13 @@ def save_alerts(data: dict) -> None:
     ALERTS_PATH.write_text(json.dumps(data), encoding="utf-8")
 
 
+def notifies(name: str) -> bool:
+    text = name or ""
+    if "»" in text:
+        text = text.split("»")[-1]
+    return text.split("#")[0].strip() in NOTIFY_JOBS
+
+
 def notify_group(text: str) -> None:
     if not GROUP_CHAT:
         return
@@ -495,6 +507,8 @@ def watch_alerts() -> None:
         url = build.get("url") or build.get("fullDisplayName") or ""
         expected = expected_seconds(build.get("description") or "", int(build.get("estimatedDuration") or 0))
         started = float(build.get("timestamp") or 0) / 1000.0
+        if not notifies(build.get("fullDisplayName") or ""):
+            continue
         if not url or not expected or not started or url in alerts["overrun"]:
             continue
         elapsed = int(now - started)
@@ -516,6 +530,8 @@ def watch_alerts() -> None:
         if not item_id or item_id in alerts["offline"] or "offline" not in why.lower():
             continue
         task = (item.get("task") or {}).get("name") or "A build"
+        if not notifies(task):
+            continue
         notify_group(f"⏸ <b>{esc(task)}</b> is waiting\n{esc(why)}")
         alerts["offline"].append(item_id)
         changed = True

@@ -309,12 +309,23 @@ def telegramDeliver(String text, String reportFile, boolean toReport, boolean to
     }
 }
 
+def telegramEnabled(String title) {
+    return title in [
+        'UBR CPU Utilization',
+        'UBR Channel Connectivity',
+        'UBR Performance Throughput',
+    ]
+}
+
 def notifyBuildStarted(Map cfg) {
     try {
+        def title = cfg.subjectPrefix ?: 'UBR build'
+        if (!telegramEnabled(title)) {
+            return
+        }
         def user = resolveUserEmail()
         def seconds = (cfg.expectedSeconds ?: 0) as int
         def stand = (cfg.stand ?: env.TARGET_STAND ?: '').toString()
-        def title = cfg.subjectPrefix ?: 'UBR build'
         def plan = (cfg.plan ?: '').toString()
         if (plan) {
             writeFile file: '.telegram-plan.txt', text: plan
@@ -370,10 +381,13 @@ def notifyBuildStarted(Map cfg) {
 
 def sendSenaoPipelineTelegram(Map cfg) {
     try {
+        def title = cfg.subjectPrefix ?: cfg.reportTitle ?: 'UBR build'
+        if (!telegramEnabled(title)) {
+            return
+        }
         def user = resolveUserEmail()
         def result = currentBuild.currentResult ?: 'UNKNOWN'
         def stand = (env.TARGET_STAND ?: '').toString()
-        def title = cfg.subjectPrefix ?: cfg.reportTitle ?: 'UBR build'
         def tookSeconds = currentBuild.duration ? (int) (currentBuild.duration / 1000L) : 0
         def reportFile = (cfg.reportFile ?: '') as String
         def hasReport = reportFile && fileExists(reportFile)
