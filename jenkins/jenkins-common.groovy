@@ -95,6 +95,19 @@ def copyLatestChannelConnectivityReport(String destFile) {
     """
 }
 
+def copyLatestSpectrumReport(String destFile) {
+    sh """
+        set -e
+        latest=\$(ls -t reports/artifacts/Spectrum_Campaign_*_Grafana.html 2>/dev/null | head -1 || true)
+        if [ -z "\$latest" ]; then
+          echo "No reports/artifacts/Spectrum_Campaign_*_Grafana.html found"
+          exit 1
+        fi
+        cp "\$latest" "${destFile}"
+        echo "Copied \$latest -> ${destFile}"
+    """
+}
+
 def publishSenaoHtmlReport(String reportFile, String reportLabel) {
     if (!reportFile || !fileExists(reportFile)) {
         echo "HTML report not found for publishHTML: ${reportFile}"
