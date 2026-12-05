@@ -1,0 +1,179 @@
+// DDRS / DCS campaign — enable DCS+DDRS on primary, sync secondary, 5+5 link-test, observe.
+// Report: Senao_DDRS_<build>_Report_<date>.html
+
+def archiveBuildArtifacts(pattern, allowEmpty = false) {
+    step([
+        $class: 'ArtifactArchiver',
+        artifacts: pattern,
+        fingerprint: true,
+        onlyIfSuccessful: false,
+        allowEmptyArchive: allowEmpty,
+    ])
+}
+
+pipeline {
+    agent { node { label "${TARGET_STAND}" } }
+
+    parameters {
+        choice(
+            name: 'TARGET_STAND',
+            choices: ['test-qa-lab-01', 'test-qa-lab-02', 'test-harman2', 'test-puneet'],
+            description: 'Jenkins agent. Primary radio / DCS scan runs here.'
+        )
+        string(
+            name: 'Primary BTS',
+            defaultValue: '192.168.3.20',
+            description: 'Primary link — DCS + DDRS enabled and monitored here.'
+        )
+        string(
+            name: 'Secondary BTS',
+            defaultValue: '192.168.1.111',
+            description: 'Secondary link — mirrored to primary channel; Link Test 5+5 runs here.'
+        )
+        string(
+            name: 'Secondary CPE',
+            defaultValue: '192.168.1.112',
+            description: 'Peer IP for the secondary Link Test Tool.'
+        )
+        string(
+            name: 'Secondary jump',
+            defaultValue: 'desktop-026@10.0.150.141',
+            description: 'SSH jump to reach secondary from qa-lab-01 (test-harman2).'
+        )
+        password(
+            name: 'Secondary jump password',
+            defaultValue: 'senao1234#',
+            description: 'Password for the secondary jump host.'
+        )
+        string(
+            name: 'Monitor seconds',
+            defaultValue: '900',
+            description: 'How long to watch DDRS rate / PER / channel switches.'
+        )
+        string(
+            name: 'PER limit',
+            defaultValue: '35',
+            description: 'Fail if PER stays above this at MCS0 without a channel change.'
+        )
+        string(
+            name: 'DCS wait seconds',
+            defaultValue: '600',
+            description: 'Max wait for the first DCS HT80 best-3 list.'
+        )
+    }
+
+    stages {
+        stage('Prepare Testbed') {
+            steps {
+                sh '''
+                    python3 -m venv venv
+                    venv/bin/pip install --upgrade pip
+                    venv/bin/pip install -r requirements.txt
+                    venv/bin/playwright install chromium
+                '''
+            }
+        }
+
+        stage('Run DDRS') {
+            steps {
+                script {
+                    def primary = (params['Primary BTS'] ?: '192.168.3.20').trim()
+                    def secondary = (params['Secondary BTS'] ?: '192.168.1.111').trim()
+                    def secondaryCpe = (params['Secondary CPE'] ?: '192.168.1.112').trim()
+                    def secondaryJump = (params['Secondary jump'] ?: 'desktop-026@10.0.150.141').trim()
+                    def secondaryJumpPassword = (params['Secondary jump password'] ?: 'senao1234#').toString()
+                    def monitorS = (params['Monitor seconds'] ?: '900').trim()
+                    def perLimit = (params['PER limit'] ?: '35').trim()
+                    def dcsWait = (params['DCS wait seconds'] ?: '600').trim()
+                    sh 'rm -rf reports/artifacts/DDRS_Campaign_* reports/artifacts/ddrs_*_logs.png || true'
+                    def exitCode
+                    withEnv(["DDRS_SECONDARY_JUMP_PASSWORD=${secondaryJumpPassword}"]) {
+                        def jumpFlags = ''
+                        if (secondaryJump) {
+                            jumpFlags = "--secondary-jump '${secondaryJump}' --secondary-jump-password \"\$DDRS_SECONDARY_JUMP_PASSWORD\""
+                        }
+                        exitCode = sh(
+                            script: """
+                                PYTHONPATH=. PYTHONUNBUFFERED=1 venv/bin/python -u scripts/ddrs_campaign.py \\
+                                  --stand '${TARGET_STAND}' \\
+                                  --primary '${primary}' \\
+                                  --secondary '${secondary}' \\
+                                  --secondary-cpe '${secondaryCpe}' \\
+                                  --monitor-seconds '${monitorS}' \\
+                                  --per-limit '${perLimit}' \\
+                                  --dcs-timeout '${dcsWait}' \\
+                                  ${jumpFlags}
+                            """,
+                            returnStatus: true
+                        )
+                    }
+                    env.DDRS_EXIT = "${exitCode}"
+                    def reportPath = sh(
+                        script: '''
+                            latest=$(ls -t reports/artifacts/DDRS_Campaign_*_Grafana.html 2>/dev/null | head -1 || true)
+                            echo "$latest"
+                        ''',
+                        returnStdout: true
+                    ).trim()
+                    if (!reportPath) {
+                        error('DDRS campaign finished but no HTML report was found')
+                    }
+                    if (exitCode != 0) {
+                        currentBuild.result = 'FAILURE'
+                        echo 'DDRS campaign recorded a FAIL criterion. Report is still published.'
+                    }
+                }
+            }
+        }
+
+        stage('Finalize Report') {
+            steps {
+                script {
+                    def senao = load 'jenkins/jenkins-common.groovy'
+                    def destFile = "${senao.standardReportBasename('Senao_DDRS')}.html"
+                    senao.copyLatestDdrsReport(destFile)
+                    env.DDRS_REPORT = destFile
+                }
+            }
+        }
+
+        stage('Archive Report') {
+            steps {
+                archiveBuildArtifacts('Senao_DDRS_*.html')
+                archiveBuildArtifacts('reports/artifacts/DDRS_Campaign_*_Grafana.html', true)
+                archiveBuildArtifacts('reports/artifacts/DDRS_Campaign_*.json', true)
+                archiveBuildArtifacts('reports/artifacts/ddrs_*_logs.png', true)
+            }
+        }
+    }
+
+    post {
+        always {
+            script {
+                def senao = load 'jenkins/jenkins-common.groovy'
+                def reportFile = env.DDRS_REPORT ?: ''
+                def hasReport = reportFile && fileExists(reportFile)
+                if (hasReport) {
+                    senao.publishSenaoHtmlReport(reportFile, "Senao DDRS Report - Build ${env.BUILD_NUMBER}")
+                }
+                def detailsHtml = """\
+                    <p><strong>Primary BTS:</strong> ${params['Primary BTS']}</p>
+                    <p><strong>Secondary BTS:</strong> ${params['Secondary BTS']}</p>
+                    <p><strong>Monitor:</strong> ${params['Monitor seconds']}s</p>
+                    <p><strong>PER limit:</strong> ${params['PER limit']}%</p>
+                """
+                try {
+                    senao.sendSenaoPipelineEmail([
+                        subjectPrefix: 'UBR DDRS',
+                        reportTitle: 'UBR DDRS Report',
+                        footerNote: 'DCS + DDRS on primary, secondary channel sync, Link Test 5+5, observe rate/PER/channel',
+                        detailsHtml: detailsHtml,
+                        reportFile: hasReport ? reportFile : '',
+                    ])
+                } catch (err) {
+                    echo "DDRS email failed: ${err}"
+                }
+            }
+        }
+    }
+}
