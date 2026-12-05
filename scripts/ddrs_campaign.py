@@ -438,8 +438,9 @@ def start_link_test_5_plus_5(
     *,
     duration_s: int,
 ) -> None:
-    """Start built-in Link Test Tool at 5+5 Mbps via UCI."""
+    """Start built-in Link Test Tool at 5+5 Mbps via UCI + cfgupdate (same as LuCI)."""
     dur = max(30, int(duration_s))
+    # LuCI action_linktest sets UCI then runs: cfgupdate -i 17 <radio>
     script = (
         f"uci set tool.ath1.bw=5; "
         f"uci set tool.ath1.rembw=5; "
@@ -448,15 +449,28 @@ def start_link_test_5_plus_5(
         f"uci set tool.ath1.size=1400; "
         f"uci set tool.ath1.vlanid=0; "
         f"uci set tool.ath1.iplist={peer}; "
-        f"uci set tool.ath1.start=0; "
-        f"uci commit tool; "
         f"uci set tool.ath1.start=1; "
         f"uci commit tool; "
+        f"cfgupdate -i 17 1; "
+        f"sleep 1; "
         f"cfg80211tool ath1 g_kwn_tput_test 2>/dev/null || true"
     )
     _log(f"{ip} link-test 5+5 to {peer} for {dur}s")
-    raw = _ssh(ip, user, password, script, timeout_s=40)
+    raw = _ssh(ip, user, password, script, timeout_s=60)
     _log(f"{ip} link-test arm: {raw[-200:] if raw else 'ok'}")
+    if "g_kwn_tput_test:1" not in raw and ":1" not in raw.split("g_kwn_tput_test")[-1][:10]:
+        # One retry — driver sometimes needs the apply twice after channel sync.
+        raw2 = _ssh(
+            ip,
+            user,
+            password,
+            "uci set tool.ath1.start=1; uci commit tool; cfgupdate -i 17 1; sleep 1; "
+            "cfg80211tool ath1 g_kwn_tput_test 2>/dev/null || true",
+            timeout_s=40,
+        )
+        _log(f"{ip} link-test retry: {raw2[-120:] if raw2 else 'ok'}")
+        if "g_kwn_tput_test:1" not in raw2:
+            raise RuntimeError(f"{ip} link-test did not start (g_kwn_tput_test not 1)")
 
 
 def stop_link_test(ip: str, user: str, password: str) -> None:
@@ -465,8 +479,8 @@ def stop_link_test(ip: str, user: str, password: str) -> None:
             ip,
             user,
             password,
-            "uci set tool.ath1.start=0; uci commit tool",
-            timeout_s=20,
+            "uci set tool.ath1.start=0; uci commit tool; cfgupdate -i 17 1",
+            timeout_s=30,
         )
     except Exception:
         pass
