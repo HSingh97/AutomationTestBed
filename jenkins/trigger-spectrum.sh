@@ -16,6 +16,8 @@ TOKEN_FILE="${JENKINS_TOKEN_FILE:-${HOME}/.jenkins-api-token}"
 TARGET_STAND="${TARGET_STAND:-test-qa-lab-01}"
 PRIMARY="${PRIMARY:-192.168.3.20}"
 SECONDARY="${SECONDARY:-192.168.1.111}"
+SECONDARY_JUMP="${SECONDARY_JUMP:-desktop-026@10.0.150.141}"
+SECONDARY_JUMP_PASSWORD="${SECONDARY_JUMP_PASSWORD:-senao1234#}"
 CHANNELS="${CHANNELS:-36,100,149}"
 WIDTHS="${WIDTHS:-HT20,HT40,HT80}"
 SECONDS="${SECONDS:-30}"
@@ -29,6 +31,7 @@ Options:
   --stand STAND       Agent label (default: test-qa-lab-01)
   --primary IP        Primary BTS (default: 192.168.3.20)
   --secondary IP      Secondary BTS (default: 192.168.1.111)
+  --secondary-jump U@H  Jump host for secondary (default: desktop-026@10.0.150.141)
   --channels LIST     Secondary channels, one iteration each (default: 36,100,149)
   --widths LIST       Widths to check, e.g. HT80 or HT20,HT40,HT80 (default: all)
   --seconds N         Length of each 50+50 check (default: 30)
@@ -42,6 +45,7 @@ while [[ $# -gt 0 ]]; do
     --stand) TARGET_STAND="$2"; shift 2 ;;
     --primary) PRIMARY="$2"; shift 2 ;;
     --secondary) SECONDARY="$2"; shift 2 ;;
+    --secondary-jump) SECONDARY_JUMP="$2"; shift 2 ;;
     --channels) CHANNELS="$2"; shift 2 ;;
     --widths) WIDTHS="$2"; shift 2 ;;
     --seconds) SECONDS="$2"; shift 2 ;;
@@ -61,7 +65,7 @@ CRUMB_JSON="$(curl -fsS -u "${JENKINS_USER}:${JENKINS_TOKEN}" "${JENKINS_URL}/cr
 CRUMB="$(python3 -c "import json,sys; print(json.load(sys.stdin).get('crumb',''))" <<<"$CRUMB_JSON")"
 CRUMB_FIELD="$(python3 -c "import json,sys; print(json.load(sys.stdin).get('crumbRequestField','Jenkins-Crumb'))" <<<"$CRUMB_JSON")"
 
-echo "[jenkins] Triggering Spectrum on stand=${TARGET_STAND} secondary channels=${CHANNELS} widths=${WIDTHS}"
+echo "[jenkins] Triggering Spectrum on stand=${TARGET_STAND} secondary=${SECONDARY} via ${SECONDARY_JUMP:-direct} channels=${CHANNELS} widths=${WIDTHS}"
 HTTP="$(curl -s -D /tmp/trigger-spectrum.hdr -o /tmp/trigger-spectrum.out -w "%{http_code}" \
   -u "${JENKINS_USER}:${JENKINS_TOKEN}" -X POST \
   -H "${CRUMB_FIELD}: ${CRUMB}" \
@@ -69,6 +73,8 @@ HTTP="$(curl -s -D /tmp/trigger-spectrum.hdr -o /tmp/trigger-spectrum.out -w "%{
   --data-urlencode "TARGET_STAND=${TARGET_STAND}" \
   --data-urlencode "Primary BTS=${PRIMARY}" \
   --data-urlencode "Secondary BTS=${SECONDARY}" \
+  --data-urlencode "Secondary jump=${SECONDARY_JUMP}" \
+  --data-urlencode "Secondary jump password=${SECONDARY_JUMP_PASSWORD}" \
   --data-urlencode "Secondary channels=${CHANNELS}" \
   --data-urlencode "Widths=${WIDTHS}" \
   --data-urlencode "Traffic seconds=${SECONDS}" \

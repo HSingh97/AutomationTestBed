@@ -31,6 +31,16 @@ pipeline {
             description: 'Secondary link. A channel is set here before each scan.'
         )
         string(
+            name: 'Secondary jump',
+            defaultValue: 'desktop-026@10.0.150.141',
+            description: 'SSH jump to reach the secondary from qa-lab-01 (test-harman2). Leave empty if the agent can reach secondary directly.'
+        )
+        password(
+            name: 'Secondary jump password',
+            defaultValue: 'senao1234#',
+            description: 'Password for the secondary jump host.'
+        )
+        string(
             name: 'Secondary channels',
             defaultValue: '36,100,149',
             description: 'One iteration per channel. The default is three passes.'
@@ -69,24 +79,39 @@ pipeline {
                 script {
                     def primary = (params['Primary BTS'] ?: '192.168.3.20').trim()
                     def secondary = (params['Secondary BTS'] ?: '192.168.1.111').trim()
+                    // Defaults keep working even before Jenkins has reloaded the new job parameters.
+                    def secondaryJump = (params['Secondary jump'] ?: 'desktop-026@10.0.150.141').trim()
+                    def secondaryJumpPassword = (params['Secondary jump password'] ?: 'senao1234#').toString()
                     def channels = (params['Secondary channels'] ?: '36,100,149').trim()
                     def widths = (params['Widths'] ?: 'HT20,HT40,HT80').trim()
                     def seconds = (params['Traffic seconds'] ?: '30').trim()
                     def trex = (params['TRex server'] ?: '192.168.1.2').trim()
                     sh 'rm -rf reports/artifacts/Spectrum_Campaign_* reports/artifacts/spectrum_*_iter*.png || true'
-                    def exitCode = sh(
-                        script: """
-                            PYTHONPATH=. PYTHONUNBUFFERED=1 venv/bin/python -u scripts/spectrum_campaign.py \\
-                              --stand '${TARGET_STAND}' \\
-                              --primary '${primary}' \\
-                              --secondary '${secondary}' \\
-                              --secondary-channels '${channels}' \\
-                              --widths '${widths}' \\
-                              --traffic-seconds '${seconds}' \\
-                              --trex-server '${trex}'
-                        """,
-                        returnStatus: true
-                    )
+                    def campaignCmd = """
+                        PYTHONPATH=. PYTHONUNBUFFERED=1 venv/bin/python -u scripts/spectrum_campaign.py \\
+                          --stand '${TARGET_STAND}' \\
+                          --primary '${primary}' \\
+                          --secondary '${secondary}' \\
+                          --secondary-channels '${channels}' \\
+                          --widths '${widths}' \\
+                          --traffic-seconds '${seconds}' \\
+                          --trex-server '${trex}'
+                    """
+                    def exitCode
+                    if (secondaryJump) {
+                        // Password via env so it is less visible in process listings.
+                        withEnv(["SPECTRUM_SECONDARY_JUMP_PASSWORD=${secondaryJumpPassword}"]) {
+                            exitCode = sh(
+                                script: campaignCmd + """ \\
+                                      --secondary-jump '${secondaryJump}' \\
+                                      --secondary-jump-password "\$SPECTRUM_SECONDARY_JUMP_PASSWORD"
+                                """,
+                                returnStatus: true
+                            )
+                        }
+                    } else {
+                        exitCode = sh(script: campaignCmd, returnStatus: true)
+                    }
                     env.SPECTRUM_EXIT = "${exitCode}"
                     def reportPath = sh(
                         script: '''
