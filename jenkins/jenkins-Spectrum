@@ -87,12 +87,13 @@ pipeline {
                     def seconds = (params['Traffic seconds'] ?: '30').trim()
                     def trex = (params['TRex server'] ?: '192.168.1.2').trim()
                     sh 'rm -rf reports/artifacts/Spectrum_Campaign_* reports/artifacts/spectrum_*_iter*.png || true'
-                    // Password via env so it is less visible in process listings.
+                    def exitCode
                     withEnv(["SPECTRUM_SECONDARY_JUMP_PASSWORD=${secondaryJumpPassword}"]) {
-                        def jumpFlags = secondaryJump
-                            ? "--secondary-jump '${secondaryJump}' --secondary-jump-password \"\$SPECTRUM_SECONDARY_JUMP_PASSWORD\""
-                            : ""
-                        env.SPECTRUM_EXIT = "${sh(
+                        def jumpFlags = ''
+                        if (secondaryJump) {
+                            jumpFlags = "--secondary-jump '${secondaryJump}' --secondary-jump-password \"\$SPECTRUM_SECONDARY_JUMP_PASSWORD\""
+                        }
+                        exitCode = sh(
                             script: """
                                 PYTHONPATH=. PYTHONUNBUFFERED=1 venv/bin/python -u scripts/spectrum_campaign.py \\
                                   --stand '${TARGET_STAND}' \\
@@ -105,9 +106,9 @@ pipeline {
                                   ${jumpFlags}
                             """,
                             returnStatus: true
-                        )}"
+                        )
                     }
-                    def exitCode = env.SPECTRUM_EXIT as Integer
+                    env.SPECTRUM_EXIT = "${exitCode}"
                     def reportPath = sh(
                         script: '''
                             latest=$(ls -t reports/artifacts/Spectrum_Campaign_*_Grafana.html 2>/dev/null | head -1 || true)
