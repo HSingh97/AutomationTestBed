@@ -1339,7 +1339,11 @@ def _parser() -> argparse.ArgumentParser:
         default="",
         help="user@host used to reach the secondary radio (e.g. desktop-026@10.0.150.141 / test-harman2)",
     )
-    parser.add_argument("--secondary-jump-password", default="")
+    parser.add_argument(
+        "--secondary-jump-password",
+        default="",
+        help="Or set SPECTRUM_SECONDARY_JUMP_PASSWORD",
+    )
     parser.add_argument("--self-check", action="store_true")
     return parser
 
@@ -1384,6 +1388,9 @@ def main() -> int:
             )
             _patch_trex_jump(args.trex_server)
         if args.secondary_jump:
+            if not args.secondary_jump_password:
+                import os
+                args.secondary_jump_password = os.environ.get("SPECTRUM_SECONDARY_JUMP_PASSWORD", "")
             if not args.secondary_jump_password:
                 raise RuntimeError("--secondary-jump needs --secondary-jump-password")
             _open_jump(
