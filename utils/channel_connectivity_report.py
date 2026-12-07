@@ -20,8 +20,21 @@ from utils.senao_branding import senao_logo_src
 
 DFS_CHANNELS = set(range(100, 145))
 _LOSS_RE = re.compile(r"(\d+(?:\.\d+)?)%\s+packet loss")
+# Conducted lab: channel change alone should not move SNR/RSSI by more than this.
+RF_VARIATION_LIMIT_DB = 6.0
+_RF_METRIC_KEYS = (
+    ("local_rssi_a1", "l_rssi_a1", "Local RSSI A1"),
+    ("local_rssi_a2", "l_rssi_a2", "Local RSSI A2"),
+    ("remote_rssi_a1", "r_rssi_a1", "Remote RSSI A1"),
+    ("remote_rssi_a2", "r_rssi_a2", "Remote RSSI A2"),
+    ("local_snr_a1", "l_snr_a1", "Local SNR A1"),
+    ("local_snr_a2", "l_snr_a2", "Local SNR A2"),
+    ("remote_snr_a1", "r_snr_a1", "Remote SNR A1"),
+    ("remote_snr_a2", "r_snr_a2", "Remote SNR A2"),
+)
 
 _KEY_RE = re.compile(r"(Encryption key:)(\S+)", re.IGNORECASE)
+_NUM_RE = re.compile(r"-?\d+(?:\.\d+)?")
 
 _EXTRA_CSS = """
     .ov-card.tone-ok::before { background: #5fad87; }
@@ -102,21 +115,61 @@ _EXTRA_CSS = """
       letter-spacing: 0.04em;
       text-transform: none;
     }
-    table.data-table td.mono { font-size: 14px; }
+    table.data-table td.mono { font-size: 13px; }
     .pill { font-size: 12px; padding: 5px 11px; }
-    table.link-grid { border-collapse: separate; border-spacing: 0; min-width: 1480px; }
+    table.link-grid {
+      border-collapse: separate;
+      border-spacing: 0;
+      min-width: 1680px;
+      width: max-content;
+    }
     table.link-grid thead th {
       background: #16324f;
       color: #f8fafc;
       text-align: center;
-      font-size: 12px;
+      font-size: 11px;
       letter-spacing: 0.02em;
       text-transform: none;
-      padding: 8px 8px;
+      padding: 7px 6px;
       border: 1px solid #0f2744;
     }
     table.link-grid thead th.sub { background: #1e4468; font-weight: 600; }
-    table.link-grid td { text-align: center; white-space: nowrap; }
+    /* Override shared data-table td.mono { white-space: normal } so RF cells stay one line. */
+    table.link-grid td,
+    table.link-grid td.mono {
+      text-align: center;
+      white-space: nowrap !important;
+      padding: 7px 6px;
+      vertical-align: middle;
+    }
+    table.link-grid td.ch-cell {
+      text-align: left;
+      font-variant-numeric: tabular-nums;
+    }
+    table.link-grid td.ch-cell .ch-num { font-weight: 700; }
+    table.link-grid td.ch-cell .ch-freq {
+      margin-left: 6px;
+      color: var(--muted);
+      font-weight: 500;
+      font-size: 12px;
+    }
+    table.link-grid td.rf-vary {
+      background: #fff7ed;
+      color: #c2410c;
+      font-weight: 700;
+      box-shadow: inset 0 0 0 1px #fdba74;
+    }
+    .rf-vary-banner {
+      margin: 0 0 12px;
+      padding: 12px 14px;
+      border-radius: 12px;
+      border: 1px solid #fdba74;
+      background: #fff7ed;
+      color: #9a3412;
+      font-size: 14px;
+      line-height: 1.45;
+    }
+    .rf-vary-banner strong { color: #7c2d12; }
     tr.bw-banner td {
       background: #f8fafc;
       text-align: left;
@@ -432,6 +485,71 @@ def _or(*values: str, fallback: str = "—") -> str:
     return fallback
 
 
+def _rf_number(raw: str) -> float | None:
+    """Parse SNR / RSSI / noise display text into a float (ignores unit suffix)."""
+    text = (raw or "").strip()
+    if not text or text in {"-", "—"}:
+        return None
+    match = _NUM_RE.search(text.replace("dBm", " ").replace("dB", " "))
+    if not match:
+        return None
+    try:
+        return float(match.group(0))
+    except ValueError:
+        return None
+
+
+def rf_variation_report(
+    rows: list[dict[str, str]],
+    *,
+    limit_db: float = RF_VARIATION_LIMIT_DB,
+) -> tuple[dict[tuple[str, str], set[str]], list[str]]:
+    """Flag RF cells that span more than ``limit_db`` across channels in one BW.
+
+    Returns:
+      flags: (bandwidth, channel) -> set of view keys to highlight (e.g. l_rssi_a1)
+      notes: human-readable span warnings for the HTML callout
+    """
+    flags: dict[tuple[str, str], set[str]] = {}
+    notes: list[str] = []
+    by_bw: dict[str, list[dict[str, str]]] = {}
+    for row in rows:
+        by_bw.setdefault(str(row.get("bandwidth") or ""), []).append(row)
+
+    for bandwidth, group in by_bw.items():
+        if len(group) < 2:
+            continue
+        for row_key, view_key, label in _RF_METRIC_KEYS:
+            samples: list[tuple[str, float]] = []
+            for row in group:
+                channel = str(row.get("channel") or "")
+                value = _rf_number(row.get(row_key) or "")
+                if value is None or not channel:
+                    continue
+                samples.append((channel, value))
+            if len(samples) < 2:
+                continue
+            values = [item[1] for item in samples]
+            span = max(values) - min(values)
+            if span <= limit_db:
+                continue
+            notes.append(
+                f"{bandwidth} {label}: span {span:.0f} dB across ch "
+                f"{', '.join(ch for ch, _ in samples)} (limit {limit_db:.0f} dB)"
+            )
+            lo, hi = min(values), max(values)
+            for channel, value in samples:
+                # Highlight extremes that create the >limit spread.
+                if value in {lo, hi} or abs(value - (lo + hi) / 2) > (limit_db / 2):
+                    flags.setdefault((bandwidth, channel), set()).add(view_key)
+    return flags, notes
+
+
+def _rf_td(view_key: str, text: str, flagged: set[str]) -> str:
+    cls = "mono rf-vary" if view_key in flagged else "mono"
+    return f"<td class='{cls}'>{escape(text)}</td>"
+
+
 def link_view(row: dict[str, str]) -> dict[str, str]:
     """Fields shown for one channel, in the radio link-statistics layout."""
     rate = link_rate_check(row)
@@ -452,12 +570,16 @@ def link_view(row: dict[str, str]) -> dict[str, str]:
         "device_uptime": _or(_raw(row, "device_uptime")),
         "remote_ip": _or(_raw(row, "remote_ip")),
         "link_uptime": _or(_raw(row, "link_uptime")),
+        "l_rssi_a1": _or(_raw(row, "local_rssi_a1")),
+        "l_rssi_a2": _or(_raw(row, "local_rssi_a2")),
+        "r_rssi_a1": _or(_raw(row, "remote_rssi_a1")),
+        "r_rssi_a2": _or(_raw(row, "remote_rssi_a2")),
+        "noise_local": _or(_raw(row, "noise_local")),
+        "noise_remote": _or(_raw(row, "noise_remote")),
         "l_snr_a1": _or(_raw(row, "local_snr_a1")),
         "l_snr_a2": _or(_raw(row, "local_snr_a2")),
         "r_snr_a1": _or(_raw(row, "remote_snr_a1")),
         "r_snr_a2": _or(_raw(row, "remote_snr_a2")),
-        "noise_local": _or(_raw(row, "noise_local")),
-        "noise_remote": _or(_raw(row, "noise_remote")),
         "tx": _or(tx),
         "rx": _or(_raw(row, "rx_rate")),
         "rate_note": rate["note"] if rate["status"] == "mismatch" else "",
@@ -468,6 +590,8 @@ def link_view(row: dict[str, str]) -> dict[str, str]:
     }
 
 
+_LINK_COLSPAN = 22
+
 _LINK_HEAD = """
             <tr>
               <th rowspan="2">Channel</th>
@@ -476,9 +600,11 @@ _LINK_HEAD = """
               <th rowspan="2">Device Uptime</th>
               <th rowspan="2">Remote IP</th>
               <th rowspan="2">Link Uptime</th>
-              <th colspan="2">Local SNR</th>
-              <th colspan="2">Remote SNR</th>
-              <th colspan="2">Noise Floor</th>
+              <th colspan="2">Local RSSI (dBm)</th>
+              <th colspan="2">Remote RSSI (dBm)</th>
+              <th colspan="2">Noise Floor (dBm)</th>
+              <th colspan="2">Local SNR (dB)</th>
+              <th colspan="2">Remote SNR (dB)</th>
               <th colspan="2">Rate</th>
               <th colspan="3">HT Mode</th>
             </tr>
@@ -487,6 +613,8 @@ _LINK_HEAD = """
               <th class="sub">A1</th><th class="sub">A2</th>
               <th class="sub">A1</th><th class="sub">A2</th>
               <th class="sub">Local</th><th class="sub">Remote</th>
+              <th class="sub">A1</th><th class="sub">A2</th>
+              <th class="sub">A1</th><th class="sub">A2</th>
               <th class="sub">Tx</th><th class="sub">Rx</th>
               <th class="sub">Configured Local</th>
               <th class="sub">Active Local</th>
@@ -569,8 +697,19 @@ def write_channel_connectivity_report(
         for channel in header_channels
     )
 
+    rf_flags, rf_notes = rf_variation_report(rows)
+    rf_banner = ""
+    if rf_notes:
+        rf_banner = (
+            "<div class='rf-vary-banner'><strong>RF variation &gt; "
+            f"{RF_VARIATION_LIMIT_DB:.0f} dB across channels</strong> "
+            "(conducted path should stay stable when only the centre channel changes). "
+            + "<br>".join(escape(note) for note in rf_notes)
+            + "</div>"
+        )
+
     heat_rows: list[str] = []
-    catalog: dict[str, dict[str, str]] = {}
+    catalog: dict[str, dict] = {}
     for bandwidth, channels in channels_by_bw.items():
         present = set(channels)
         cells: list[str] = []
@@ -613,12 +752,16 @@ def write_channel_connectivity_report(
                 "device_uptime": view["device_uptime"],
                 "remote_ip": view["remote_ip"],
                 "link_uptime": view["link_uptime"],
+                "l_rssi_a1": view["l_rssi_a1"],
+                "l_rssi_a2": view["l_rssi_a2"],
+                "r_rssi_a1": view["r_rssi_a1"],
+                "r_rssi_a2": view["r_rssi_a2"],
+                "noise_local": view["noise_local"],
+                "noise_remote": view["noise_remote"],
                 "l_snr_a1": view["l_snr_a1"],
                 "l_snr_a2": view["l_snr_a2"],
                 "r_snr_a1": view["r_snr_a1"],
                 "r_snr_a2": view["r_snr_a2"],
-                "noise_local": view["noise_local"],
-                "noise_remote": view["noise_remote"],
                 "tx": view["tx"],
                 "rx": view["rx"],
                 "rate_note": view["rate_note"],
@@ -627,6 +770,7 @@ def write_channel_connectivity_report(
                 "ht_active_remote": view["ht_active_remote"],
                 "detail": row.get("ping_detail") or "—",
                 "iwconfig": view["iwconfig"],
+                "rf_flags": sorted(rf_flags.get((bandwidth, str(channel)), set())),
             }
         heat_rows.append(f"<tr><th class='heat-bw'>{escape(bandwidth)}</th>{''.join(cells)}</tr>")
 
@@ -644,7 +788,7 @@ def write_channel_connectivity_report(
             else:
                 banner, banner_cls = "CHECK", "banner-warn"
             log_rows.append(
-                f"<tr class='bw-banner'><td colspan='18'>"
+                f"<tr class='bw-banner'><td colspan='{_LINK_COLSPAN}'>"
                 f"Country: 5 GHz | Bandwidth: {escape(bandwidth)} | "
                 f"Status: <span class='{banner_cls}'>{banner}</span>"
                 f"</td></tr>"
@@ -666,23 +810,30 @@ def write_channel_connectivity_report(
             row_cls = "row-pass"
             pill = _status_pill("PASS")
         view = link_view(row)
+        flagged = rf_flags.get((bandwidth, str(channel)), set())
         note = f"<div class='cell-rate-note'>{escape(view['rate_note'])}</div>" if view["rate_note"] else ""
-        channel_label = f"{channel} ({_frequency_ghz(channel)} GHz)"
+        freq = _frequency_ghz(channel)
         log_rows.append(
             f"<tr class='{row_cls} bw-tone-{tone}'>"
-            f"<td class='mono'>{escape(channel_label)}</td>"
+            f"<td class='mono ch-cell' title='{escape(freq)} GHz'>"
+            f"<span class='ch-num'>{channel}</span>"
+            f"<span class='ch-freq'>{escape(freq)}&nbsp;GHz</span></td>"
             f"<td>{pill}</td>"
             f"<td class='mono'>{escape(view['active_local'])}</td>"
             f"<td class='mono'>{escape(view['active_remote'])}</td>"
             f"<td>{escape(view['device_uptime'])}</td>"
             f"<td class='mono'>{escape(view['remote_ip'])}</td>"
             f"<td class='mono'>{escape(view['link_uptime'])}</td>"
-            f"<td class='mono'>{escape(view['l_snr_a1'])}</td>"
-            f"<td class='mono'>{escape(view['l_snr_a2'])}</td>"
-            f"<td class='mono'>{escape(view['r_snr_a1'])}</td>"
-            f"<td class='mono'>{escape(view['r_snr_a2'])}</td>"
+            f"{_rf_td('l_rssi_a1', view['l_rssi_a1'], flagged)}"
+            f"{_rf_td('l_rssi_a2', view['l_rssi_a2'], flagged)}"
+            f"{_rf_td('r_rssi_a1', view['r_rssi_a1'], flagged)}"
+            f"{_rf_td('r_rssi_a2', view['r_rssi_a2'], flagged)}"
             f"<td class='mono'>{escape(view['noise_local'])}</td>"
             f"<td class='mono'>{escape(view['noise_remote'])}</td>"
+            f"{_rf_td('l_snr_a1', view['l_snr_a1'], flagged)}"
+            f"{_rf_td('l_snr_a2', view['l_snr_a2'], flagged)}"
+            f"{_rf_td('r_snr_a1', view['r_snr_a1'], flagged)}"
+            f"{_rf_td('r_snr_a2', view['r_snr_a2'], flagged)}"
             f"<td class='mono'>{escape(view['tx'])}{note}</td>"
             f"<td class='mono'>{escape(view['rx'])}</td>"
             f"<td>{escape(view['ht_configured'])}</td>"
@@ -828,19 +979,23 @@ def write_channel_connectivity_report(
           </thead>
           <tbody id="cellDetail">
             <tr>
-              <td id="dCh" class="mono">{escape(first.get("channel", "—"))} ({escape(first.get("frequency", "—"))})</td>
+              <td id="dCh" class="mono ch-cell"><span class="ch-num">{escape(first.get("channel", "—"))}</span><span class="ch-freq">{escape(first.get("frequency", "—"))}</span></td>
               <td id="dResult">{escape(first.get("result", "—"))}</td>
               <td id="dActL" class="mono">{escape(first.get("active_local", "—"))}</td>
               <td id="dActR" class="mono">{escape(first.get("active_remote", "—"))}</td>
               <td id="dUp">{escape(first.get("device_uptime", "—"))}</td>
               <td id="dIp" class="mono">{escape(first.get("remote_ip", "—"))}</td>
               <td id="dLinkUp" class="mono">{escape(first.get("link_uptime", "—"))}</td>
+              <td id="dRssiLa1" class="mono">{escape(first.get("l_rssi_a1", "—"))}</td>
+              <td id="dRssiLa2" class="mono">{escape(first.get("l_rssi_a2", "—"))}</td>
+              <td id="dRssiRa1" class="mono">{escape(first.get("r_rssi_a1", "—"))}</td>
+              <td id="dRssiRa2" class="mono">{escape(first.get("r_rssi_a2", "—"))}</td>
+              <td id="dNfL" class="mono">{escape(first.get("noise_local", "—"))}</td>
+              <td id="dNfR" class="mono">{escape(first.get("noise_remote", "—"))}</td>
               <td id="dLa1" class="mono">{escape(first.get("l_snr_a1", "—"))}</td>
               <td id="dLa2" class="mono">{escape(first.get("l_snr_a2", "—"))}</td>
               <td id="dRa1" class="mono">{escape(first.get("r_snr_a1", "—"))}</td>
               <td id="dRa2" class="mono">{escape(first.get("r_snr_a2", "—"))}</td>
-              <td id="dNfL" class="mono">{escape(first.get("noise_local", "—"))}</td>
-              <td id="dNfR" class="mono">{escape(first.get("noise_remote", "—"))}</td>
               <td id="dTx" class="mono">{escape(first.get("tx", "—"))}</td>
               <td id="dRx" class="mono">{escape(first.get("rx", "—"))}</td>
               <td id="dHtC">{escape(first.get("ht_configured", "—"))}</td>
@@ -860,10 +1015,11 @@ def write_channel_connectivity_report(
     <section class="panel span-12">
       <div class="panel-head">
         <div>
-          <h2>Link SNR</h2>
-          <p class="panel-desc">Local and remote SNR, noise floor, and rate captured on the BTS link when the channel is up.</p>
+          <h2>Link RF</h2>
+          <p class="panel-desc">RSSI (SNR + noise), noise floor in dBm, and SNR captured on the BTS link when the channel is up. Orange cells mark &gt;{RF_VARIATION_LIMIT_DB:.0f} dB spread across channels.</p>
         </div>
       </div>
+      {rf_banner}
       <div class="table-scroll">
         <table class="data-table link-grid" id="iterLog">
           <thead>
@@ -881,20 +1037,37 @@ def write_channel_connectivity_report(
     function show(key) {{
       const cell = cells[key];
       if (!cell) return;
-      meta.textContent = cell.bandwidth + " ch " + cell.channel + " · SNR L " + cell.l_snr_a1 + "/" + cell.l_snr_a2 + " R " + cell.r_snr_a1 + "/" + cell.r_snr_a2;
-      document.getElementById("dCh").textContent = cell.channel + " (" + cell.frequency + ")";
+      meta.textContent = cell.bandwidth + " ch " + cell.channel
+        + " · RSSI L " + cell.l_rssi_a1 + "/" + cell.l_rssi_a2
+        + " R " + cell.r_rssi_a1 + "/" + cell.r_rssi_a2
+        + " · noise " + cell.noise_local + "/" + cell.noise_remote
+        + " · SNR L " + cell.l_snr_a1 + "/" + cell.l_snr_a2
+        + " R " + cell.r_snr_a1 + "/" + cell.r_snr_a2;
+      document.getElementById("dCh").innerHTML =
+        "<span class='ch-num'>" + cell.channel + "</span>"
+        + "<span class='ch-freq'>" + cell.frequency + "</span>";
       document.getElementById("dResult").textContent = cell.result;
       document.getElementById("dActL").textContent = cell.active_local;
       document.getElementById("dActR").textContent = cell.active_remote;
       document.getElementById("dUp").textContent = cell.device_uptime;
       document.getElementById("dIp").textContent = cell.remote_ip;
       document.getElementById("dLinkUp").textContent = cell.link_uptime;
-      document.getElementById("dLa1").textContent = cell.l_snr_a1;
-      document.getElementById("dLa2").textContent = cell.l_snr_a2;
-      document.getElementById("dRa1").textContent = cell.r_snr_a1;
-      document.getElementById("dRa2").textContent = cell.r_snr_a2;
+      const flags = new Set(cell.rf_flags || []);
+      function setRf(id, key, value) {{
+        const node = document.getElementById(id);
+        node.textContent = value;
+        node.className = flags.has(key) ? "mono rf-vary" : "mono";
+      }}
+      setRf("dRssiLa1", "l_rssi_a1", cell.l_rssi_a1);
+      setRf("dRssiLa2", "l_rssi_a2", cell.l_rssi_a2);
+      setRf("dRssiRa1", "r_rssi_a1", cell.r_rssi_a1);
+      setRf("dRssiRa2", "r_rssi_a2", cell.r_rssi_a2);
       document.getElementById("dNfL").textContent = cell.noise_local;
       document.getElementById("dNfR").textContent = cell.noise_remote;
+      setRf("dLa1", "l_snr_a1", cell.l_snr_a1);
+      setRf("dLa2", "l_snr_a2", cell.l_snr_a2);
+      setRf("dRa1", "r_snr_a1", cell.r_snr_a1);
+      setRf("dRa2", "r_snr_a2", cell.r_snr_a2);
       document.getElementById("dTx").textContent = cell.tx;
       document.getElementById("dRx").textContent = cell.rx;
       document.getElementById("dHtC").textContent = cell.ht_configured;

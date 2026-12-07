@@ -39,7 +39,12 @@ from traffic.dut_radio_config import cac_log_state, parse_running_htmode, run_ss
 from traffic.operating_rate_table import normalize_bandwidth, uci_htmode_matches, uci_htmode_value
 from utils.bench_config import profile_for_stand
 from utils.profile_manager import load_profile_bundle
-from utils.channel_connectivity_report import link_rate_check, write_channel_connectivity_report
+from utils.channel_connectivity_report import (
+    RF_VARIATION_LIMIT_DB,
+    link_rate_check,
+    rf_variation_report,
+    write_channel_connectivity_report,
+)
 from utils.parsers import format_assoc_uptime, parse_iwconfig_active_channel
 
 
@@ -404,23 +409,47 @@ def _clean_field(value: str) -> str:
     return text
 
 
+def _noise_sysfs_to_dbm(raw: str) -> str:
+    """Match LuCI: raw sysfs noise > 50 becomes noise - 200 (e.g. 107 → -93).
+
+    Returns the numeric dBm only; the report header carries the unit.
+    """
+    text = _clean_field(raw)
+    if not text:
+        return ""
+    try:
+        value = int(float(text))
+    except ValueError:
+        return ""
+    dbm = value - 200 if value > 50 else value
+    return str(dbm)
+
+
+def _rssi_from_snr_noise(snr: str, noise_dbm: str) -> str:
+    """Same as GUI: RSSI_dBm = SNR_dB + noise_dBm. Numeric only; unit is in the header."""
+    snr_text = _clean_field(snr)
+    noise_text = _clean_field(noise_dbm).replace("dBm", "").strip()
+    if not snr_text or not noise_text:
+        return ""
+    try:
+        return str(int(float(snr_text)) + int(float(noise_text)))
+    except ValueError:
+        return ""
+
+
 def read_link_detail(ip: str, user: str, password: str, radio_idx: int) -> dict[str, str]:
-    """SNR, noise, rate, and uptime from the BTS link statistic for the associated SU."""
+    """SNR, noise (dBm), derived RSSI, rate, and uptime from BTS sua1 link statistics."""
     names = " ".join(_LINK_FIELDS)
+    # qa-lab / current DUT layout: /sys/class/kwn/sua1/statistics/<field>
+    # (not wifi{N}/statistics/sua{N}/…). Always use sua1 for this lab CPE.
     command = (
-        f"base=/sys/class/kwn/wifi{int(radio_idx)}/statistics; "
+        "base=/sys/class/kwn/sua1/statistics; "
         "echo UPTIME=$(cut -d. -f1 /proc/uptime 2>/dev/null); "
         f"echo MODE=$(cfg80211tool ath{int(radio_idx)} get_mode 2>/dev/null); "
-        "slot=; "
-        "for i in 0 1 2 3 4 5 6; do "
-        "assoc=$(cat $base/sua$i/assoc 2>/dev/null || echo 0); "
-        'case "$assoc" in ""|0|-) ;; *) slot=$i; break;; esac; '
-        "done; "
-        "echo SLOT=$slot; "
-        'if [ -n "$slot" ]; then '
+        "echo SLOT=1; "
         f"for f in {names}; do "
-        'echo "$f=$(cat $base/sua$slot/$f 2>/dev/null || echo -)"; '
-        "done; fi"
+        'echo "$f=$(cat $base/$f 2>/dev/null || echo -)"; '
+        "done"
     )
     try:
         raw = run_ssh_command(ip, user, password, command, timeout_s=20)
@@ -435,13 +464,23 @@ def read_link_detail(ip: str, user: str, password: str, radio_idx: int) -> dict[
     remote_ip = found.get("ip") or ""
     if not remote_ip or remote_ip == "0.0.0.0":
         remote_ip = found.get("ipv6") or ""
+    local_snr_a1 = found.get("l_snra1", "")
+    local_snr_a2 = found.get("l_snra2", "")
+    remote_snr_a1 = found.get("r_snra1", "")
+    remote_snr_a2 = found.get("r_snra2", "")
+    noise_local = _noise_sysfs_to_dbm(found.get("l_noise", ""))
+    noise_remote = _noise_sysfs_to_dbm(found.get("r_noise", ""))
     return {
-        "local_snr_a1": found.get("l_snra1", ""),
-        "local_snr_a2": found.get("l_snra2", ""),
-        "remote_snr_a1": found.get("r_snra1", ""),
-        "remote_snr_a2": found.get("r_snra2", ""),
-        "noise_local": found.get("l_noise", ""),
-        "noise_remote": found.get("r_noise", ""),
+        "local_snr_a1": local_snr_a1,
+        "local_snr_a2": local_snr_a2,
+        "remote_snr_a1": remote_snr_a1,
+        "remote_snr_a2": remote_snr_a2,
+        "noise_local": noise_local,
+        "noise_remote": noise_remote,
+        "local_rssi_a1": _rssi_from_snr_noise(local_snr_a1, noise_local),
+        "local_rssi_a2": _rssi_from_snr_noise(local_snr_a2, noise_local),
+        "remote_rssi_a1": _rssi_from_snr_noise(remote_snr_a1, noise_remote),
+        "remote_rssi_a2": _rssi_from_snr_noise(remote_snr_a2, noise_remote),
         "tx_rate": found.get("tx_rate", ""),
         "rx_rate": found.get("rx_rate", ""),
         "remote_ip": remote_ip if remote_ip != "::" else "",
@@ -577,12 +616,16 @@ def run_sweep(args: argparse.Namespace) -> int:
         "link_note",
         "dfs",
         "note",
+        "local_rssi_a1",
+        "local_rssi_a2",
+        "remote_rssi_a1",
+        "remote_rssi_a2",
+        "noise_local",
+        "noise_remote",
         "local_snr_a1",
         "local_snr_a2",
         "remote_snr_a1",
         "remote_snr_a2",
-        "noise_local",
-        "noise_remote",
         "tx_rate",
         "rx_rate",
         "active_remote",
@@ -675,12 +718,16 @@ def run_sweep(args: argparse.Namespace) -> int:
                     "link_note": link_note,
                     "dfs": dfs,
                     "note": note,
+                    "local_rssi_a1": link.get("local_rssi_a1", ""),
+                    "local_rssi_a2": link.get("local_rssi_a2", ""),
+                    "remote_rssi_a1": link.get("remote_rssi_a1", ""),
+                    "remote_rssi_a2": link.get("remote_rssi_a2", ""),
+                    "noise_local": link.get("noise_local", ""),
+                    "noise_remote": link.get("noise_remote", ""),
                     "local_snr_a1": link.get("local_snr_a1", ""),
                     "local_snr_a2": link.get("local_snr_a2", ""),
                     "remote_snr_a1": link.get("remote_snr_a1", ""),
                     "remote_snr_a2": link.get("remote_snr_a2", ""),
-                    "noise_local": link.get("noise_local", ""),
-                    "noise_remote": link.get("noise_remote", ""),
                     "tx_rate": link.get("tx_rate", ""),
                     "rx_rate": link.get("rx_rate", ""),
                     "active_remote": link.get("active_remote", ""),
@@ -712,6 +759,9 @@ def run_sweep(args: argparse.Namespace) -> int:
                     f"running={radio['running'] or radio['mode_raw']} "
                     f"active={radio['active'] or '-'}/{row['active_remote'] or '-'} "
                     f"ping={'up' if ping_ok else 'down'} "
+                    f"rssi L {row['local_rssi_a1'] or '-'}/{row['local_rssi_a2'] or '-'} "
+                    f"R {row['remote_rssi_a1'] or '-'}/{row['remote_rssi_a2'] or '-'} "
+                    f"noise {row['noise_local'] or '-'}/{row['noise_remote'] or '-'} "
                     f"snr L {row['local_snr_a1'] or '-'}/{row['local_snr_a2'] or '-'} "
                     f"R {row['remote_snr_a1'] or '-'}/{row['remote_snr_a2'] or '-'} "
                     f"tx={row['tx_rate'] or rate['label']} rx={row['rx_rate'] or '-'} "
@@ -722,6 +772,18 @@ def run_sweep(args: argparse.Namespace) -> int:
     passed_rows = [
         row for row in rows if row["config_ok"] == "yes" and row["ping_ok"] == "yes"
     ]
+    _, rf_notes = rf_variation_report(rows)
+    if rf_notes:
+        print(
+            f"\nRF VARIATION > {RF_VARIATION_LIMIT_DB:.0f} dB "
+            "(unexpected in a conducted path when only channel changes):"
+        )
+        for note in rf_notes:
+            print(f"  - {note}")
+    else:
+        print(
+            f"\nRF variation within {RF_VARIATION_LIMIT_DB:.0f} dB across tested channels."
+        )
     html_path = write_channel_connectivity_report(
         rows,
         out_dir / f"Channel_Connectivity_{stamp}_Grafana.html",

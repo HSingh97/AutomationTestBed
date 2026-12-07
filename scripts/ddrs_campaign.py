@@ -2,10 +2,12 @@
 """DDRS / DCS campaign.
 
 Enable DCS + DDRS on the primary, wait for the DUT to finish its DCS scan and
-pick the HT80 best-3, mirror the operating channel onto the secondary, run the
-secondary Link Test Tool at 5+5 Mbps, then watch DDRS rate / PER / channel
-switches. Channel changes and re-DCS are driven by the DUT — this script only
-observes and grades the behaviour.
+publish the HT80 best-3 list, then manually put the secondary on whatever
+channel the primary is *already* operating on (DCS does not force a first
+switch when the current channel has no PER issues). Run secondary Link Test
+5+5 Mbps and watch DDRS rate / PER / later channel switches. Channel changes
+and re-DCS after that are driven by the DUT — this script only observes and
+grades that behaviour.
 """
 
 from __future__ import annotations
@@ -259,17 +261,34 @@ def _enable_kwndebug(ip: str, user: str, password: str) -> None:
 
 
 def _best80_text(ip: str, user: str, password: str) -> str:
-    return _ssh(ip, user, password, "cat /tmp/best1_channels_80.txt 2>/dev/null", timeout_s=15)
+    """HT80 best list. Empty string when the file is briefly absent (e.g. mid-rescan)."""
+    for _ in range(3):
+        try:
+            return _ssh(
+                ip,
+                user,
+                password,
+                "cat /tmp/best1_channels_80.txt 2>/dev/null || true",
+                timeout_s=15,
+            )
+        except Exception:
+            time.sleep(2)
+    return ""
 
 
 def _best80_stamp(ip: str, user: str, password: str) -> str:
-    return _ssh(
-        ip,
-        user,
-        password,
-        "stat -c '%Y %s' /tmp/best1_channels_80.txt 2>/dev/null || echo none",
-        timeout_s=15,
-    )
+    for _ in range(3):
+        try:
+            return _ssh(
+                ip,
+                user,
+                password,
+                "stat -c '%Y %s' /tmp/best1_channels_80.txt 2>/dev/null || echo none",
+                timeout_s=15,
+            )
+        except Exception:
+            time.sleep(2)
+    return "none"
 
 
 def _parse_channels(text: str) -> list[int]:
@@ -383,31 +402,48 @@ def wait_dcs_best80(
     )
 
 
-def wait_primary_on_best(
+def note_no_first_switch(
     ip: str,
     user: str,
     password: str,
     best: list[int],
-    *,
-    timeout_s: int = 360,
-) -> dict:
-    _log(f"{ip} waiting to operate on one of HT80 best {best}")
-    deadline = time.monotonic() + timeout_s
-    last = {"channel": None, "frequency_mhz": None, "iwconfig": ""}
-    while time.monotonic() < deadline:
-        try:
-            last = _operating(ip, user, password)
-            ch = last.get("channel")
-            if ch in best:
-                _log(f"{ip} operating on best channel {ch}")
-                return last
-            # DCS may land on a list member after CAC — keep waiting.
-        except Exception:
-            pass
-        time.sleep(LINK_POLL_S)
-    # If still not on list, use current channel but record warning.
-    _log(f"{ip} still on {last.get('channel')} after wait; continuing with current air channel")
-    return last
+) -> tuple[dict, list[str]]:
+    """Read current air channel; highlight that DCS skips the first switch when PER is clean.
+
+    Product behaviour (confirmed): after the spectrum/DCS scan, if the current
+    operating channel has no issues (no PER), the DUT does *not* jump to rank-1
+    of the best list. The campaign therefore mirrors secondary onto the *current*
+    primary channel, not onto best[0].
+    """
+    air = _operating(ip, user, password)
+    ch = air.get("channel")
+    findings: list[str] = []
+    if ch is None:
+        raise RuntimeError(f"{ip} has no operating channel after DCS scan")
+    if best and ch not in best:
+        msg = (
+            f"PROBLEM / known DCS behaviour: after scan, primary stayed on "
+            f"operating channel {ch} and did not switch to HT80 best-3 {best}. "
+            f"First channel trigger does not run when the current channel has "
+            f"no PER / link issues. Secondary will be set manually to {ch}."
+        )
+        findings.append(msg)
+        _log(msg)
+    elif best and ch in best:
+        msg = (
+            f"Primary already on HT80 best list channel {ch} (best-3 {best}). "
+            f"Still no forced first hop — secondary will follow current air channel {ch}."
+        )
+        findings.append(msg)
+        _log(msg)
+    else:
+        msg = (
+            f"Primary operating channel {ch}; secondary will be configured to {ch} "
+            f"(no first DCS hop expected without PER on the current channel)."
+        )
+        findings.append(msg)
+        _log(msg)
+    return air, findings
 
 
 def sync_secondary_to_primary(
@@ -440,12 +476,13 @@ def start_link_test_5_plus_5(
 ) -> None:
     """Start built-in Link Test Tool at 5+5 Mbps via UCI + cfgupdate (same as LuCI)."""
     dur = max(30, int(duration_s))
-    # LuCI action_linktest sets UCI then runs: cfgupdate -i 17 <radio>
+    # LuCI Bidirection checkbox maps to tool.ath1.dir=1 (dir=0 is uni-direction).
+    # Start path matches action_linktest: UCI then cfgupdate -i 17 <radio>.
     script = (
         f"uci set tool.ath1.bw=5; "
         f"uci set tool.ath1.rembw=5; "
         f"uci set tool.ath1.dur={dur}; "
-        f"uci set tool.ath1.dir=0; "
+        f"uci set tool.ath1.dir=1; "
         f"uci set tool.ath1.size=1400; "
         f"uci set tool.ath1.vlanid=0; "
         f"uci set tool.ath1.iplist={peer}; "
@@ -547,17 +584,26 @@ class _LuciLogs:
         if "luci_username" in (page.content() or ""):
             raise RuntimeError(f"LuCI login failed on {self.ip}")
 
-    def _logs_url(self) -> str:
+    def _stok_url(self, suffix: str) -> str:
         current = self.page.url
         marker = "/cgi-bin/luci/"
         if marker not in current:
             raise RuntimeError("LuCI session URL missing")
         head, rest = current.split(marker, 1)
         stok = rest.split("/", 1)[0] if rest.startswith(";stok=") else ""
-        return f"{head}{marker}{stok}/admin/monitor/radio1/logs1"
+        return f"{head}{marker}{stok}/{suffix.lstrip('/')}"
+
+    def _logs_url(self) -> str:
+        return self._stok_url("admin/monitor/radio1/logs1")
+
+    def _spectrum_url(self) -> str:
+        return self._stok_url("admin/monitor/tools/spectrum")
 
     def capture(self, out_dir: Path, tag: str) -> dict:
+        """Capture Radio1 Wireless Events + DDRS Events screenshots."""
         page = self.page
+        out_dir = Path(out_dir)
+        out_dir.mkdir(parents=True, exist_ok=True)
         page.goto(self._logs_url(), wait_until="domcontentloaded", timeout=30000)
         page.wait_for_timeout(2000)
         shots = {}
@@ -575,9 +621,103 @@ class _LuciLogs:
                 path = out_dir / f"ddrs_{tag}_{name}_logs.png"
                 page.screenshot(path=str(path), full_page=True)
                 shots[name] = str(path)
+                # Friendly aliases used by the HTML report
+                if name == "wireless":
+                    shots["device_logs"] = str(path)
+                elif name == "ddrs":
+                    shots["device_ddrs_logs"] = str(path)
             except Exception as exc:
                 texts[name] = f"(capture failed: {exc})"
         return {"shots": shots, "texts": texts}
+
+    def capture_spectrum(self, out_dir: Path, tag: str) -> dict:
+        """Open Spectrum Analyzer, refresh best-channel UI, screenshot graph + page."""
+        page = self.page
+        out_dir = Path(out_dir)
+        out_dir.mkdir(parents=True, exist_ok=True)
+        page.goto(self._spectrum_url(), wait_until="domcontentloaded", timeout=30000)
+        page.wait_for_timeout(1500)
+        try:
+            page.evaluate(
+                """() => {
+                    const radios = Array.from(document.querySelectorAll('input[name="radio_btns"]'));
+                    const checked = radios.find(item => item.checked);
+                    const label = checked && checked.parentElement ? checked.parentElement.innerText || '' : '';
+                    if (/radio\\s*1/i.test(label)) return;
+                    if (typeof KWN !== 'undefined' && KWN.stats_radio_button_click) {
+                        KWN.stats_radio_button_click(1, 'advscan-list');
+                    }
+                }"""
+            )
+        except Exception:
+            pass
+        try:
+            page.evaluate(
+                """() => {
+                    if (typeof advscan_refresh_best_channels === 'function') {
+                        advscan_refresh_best_channels(false);
+                    }
+                    if (typeof advscan_render_survey_plot === 'function') {
+                        advscan_render_survey_plot(true);
+                    }
+                }"""
+            )
+        except Exception:
+            pass
+        page.wait_for_timeout(2500)
+
+        page_path = out_dir / f"ddrs_{tag}_spectrum_page.png"
+        graph_path = out_dir / f"ddrs_{tag}_spectrum_graph.png"
+        best_path = out_dir / f"ddrs_{tag}_best_channels.png"
+        page.screenshot(path=str(page_path), full_page=True)
+
+        # Prefer the analyzer / survey canvas when present
+        graph_saved = False
+        for selector in (
+            "#advscan-plot-canvas",
+            "canvas#advscan-plot-canvas",
+            "#wifi-channel-analyzer canvas",
+            "canvas",
+        ):
+            try:
+                loc = page.locator(selector).first
+                if loc.count():
+                    loc.screenshot(path=str(graph_path), timeout=8000)
+                    graph_saved = True
+                    break
+            except Exception:
+                continue
+        if not graph_saved:
+            # Fall back to cropping via full page already saved
+            graph_path = page_path
+
+        best_saved = False
+        for selector in (
+            "#best-channel-list",
+            "#advscan-best-channels",
+            ".best-channel",
+            "table.best",
+            "#best_channels",
+        ):
+            try:
+                loc = page.locator(selector).first
+                if loc.count() and loc.is_visible():
+                    loc.screenshot(path=str(best_path), timeout=8000)
+                    best_saved = True
+                    break
+            except Exception:
+                continue
+        if not best_saved:
+            # Whole page still documents the best-channel panel when CSS ids differ
+            best_path = page_path
+
+        return {
+            "shots": {
+                "spectrum_page": str(page_path),
+                "spectrum_graph": str(graph_path),
+                "best_channels_ui": str(best_path),
+            }
+        }
 
     def close(self) -> None:
         try:
@@ -596,6 +736,157 @@ class _LuciLogs:
                 self._tunnel.wait(timeout=3)
             except Exception:
                 self._tunnel.kill()
+
+
+def _device_allowed_channels(ip: str, user: str, password: str) -> dict[str, list[int]]:
+    """Read /www/channels.json allow-lists for the DUT country (GUI channel picker).
+
+    Returns a map of HT20/HT40/HT80/HT160 → channel ints, plus ``_country`` as a
+    one-element list so callers can show the country code in the report.
+    """
+    from scripts.channel_connectivity import channels_for_bandwidth, parse_channels_json
+
+    raw = _ssh(ip, user, password, "cat /www/channels.json", timeout_s=25)
+    catalog = parse_channels_json(raw)
+    country = _uci(ip, user, password, "wireless.wifi1.country") or "356"
+    allowed: dict[str, list[int]] = {}
+    for width in ("HT20", "HT40", "HT80", "HT160"):
+        try:
+            allowed[width] = channels_for_bandwidth(catalog, country, width)
+        except Exception:
+            continue
+    try:
+        allowed["_country"] = [int(country)]
+    except Exception:
+        allowed["_country"] = [0]
+    return allowed
+
+
+def validate_best_channels_by_bw(
+    device_best: dict,
+    *,
+    allowed_by_bw: dict[str, list[int]] | None = None,
+) -> dict:
+    """Flag best-list channels that are not allowed for that BW on the DUT.
+
+    Uses the radio's ``channels.json`` lists (same source as the LuCI channel
+    picker). Example failure the QA saw manually: a 20 MHz-only centre appearing
+    in the 40 MHz best-channel list.
+    """
+    issues: list[dict] = []
+    rows_out: list[dict] = []
+    allowed_map = {
+        "HT20": list((allowed_by_bw or {}).get("HT20") or []),
+        "20 MHz": list((allowed_by_bw or {}).get("HT20") or []),
+        "HT40": list((allowed_by_bw or {}).get("HT40") or []),
+        "40 MHz": list((allowed_by_bw or {}).get("HT40") or []),
+        "HT80": list((allowed_by_bw or {}).get("HT80") or []),
+        "80 MHz": list((allowed_by_bw or {}).get("HT80") or []),
+        "HT160": list((allowed_by_bw or {}).get("HT160") or []),
+        "160 MHz": list((allowed_by_bw or {}).get("HT160") or []),
+    }
+    source = "channels.json" if any(allowed_map.values()) else "unavailable"
+    country = None
+    if allowed_by_bw and allowed_by_bw.get("_country"):
+        country = allowed_by_bw["_country"][0]
+
+    for row in list(device_best.get("rows") or []):
+        label = str(row.get("label") or row.get("bandwidth") or "")
+        bandwidth = str(row.get("bandwidth") or label)
+        allowed = set(allowed_map.get(bandwidth) or allowed_map.get(label) or [])
+        channels = [int(c) for c in (row.get("channels") or [])]
+        if not allowed:
+            # Without a DUT allow-list, do not invent IEEE-only failures.
+            invalid: list[int] = []
+            valid = channels
+        else:
+            invalid = [c for c in channels if c not in allowed]
+            valid = [c for c in channels if c in allowed]
+        row_out = {
+            **row,
+            "channels": channels,
+            "valid_channels": valid,
+            "invalid_channels": invalid,
+            "allowed_ok": not invalid,
+        }
+        rows_out.append(row_out)
+        for ch in invalid:
+            issues.append(
+                {
+                    "bandwidth": bandwidth,
+                    "label": label,
+                    "channel": ch,
+                    "reason": (
+                        f"{ch} is not in the DUT {label} allow-list "
+                        f"(country={country}, source={source})"
+                    ),
+                }
+            )
+    ok = not issues
+    return {
+        "ok": ok,
+        "issues": issues,
+        "rows": rows_out,
+        "source": source,
+        "country": country,
+        "summary": (
+            f"Best-channel lists match DUT {source} allow-lists per BW"
+            if ok
+            else f"{len(issues)} invalid best-channel entr"
+            + ("y" if len(issues) == 1 else "ies")
+            + f" vs DUT {source} allow-lists"
+        ),
+    }
+
+
+def read_device_best_channels(ip: str, user: str, password: str) -> dict:
+    """Parse /tmp/best1_channels_*.txt into the report's Best Channel List shape."""
+    raw = _ssh(
+        ip,
+        user,
+        password,
+        "echo '---20---'; cat /tmp/best1_channels_20.txt 2>/dev/null || true; "
+        "echo '---40---'; cat /tmp/best1_channels_40.txt 2>/dev/null || true; "
+        "echo '---80---'; cat /tmp/best1_channels_80.txt 2>/dev/null || true; "
+        "echo '---160---'; cat /tmp/best1_channels_160.txt 2>/dev/null || true; "
+        "echo '---OPER---'; cat /tmp/best1_oper_bw.txt 2>/dev/null || true; "
+        "echo '---TYPE---'; cat /tmp/bestChanscanType1 2>/dev/null || true",
+        timeout_s=25,
+    )
+
+    def _chunk(marker: str) -> str:
+        parts = raw.split(f"---{marker}---")
+        if len(parts) < 2:
+            return ""
+        return parts[1].split("---", 1)[0].strip()
+
+    def _nums(text: str, limit: int) -> list[int]:
+        found: list[int] = []
+        for part in re.split(r"[\s,]+", text or ""):
+            if part.isdigit():
+                found.append(int(part))
+        return found[:limit]
+
+    oper_digits = re.sub(r"\D", "", _chunk("OPER") or "")
+    result = {
+        "scan_type": (_chunk("TYPE") or "").strip(),
+        "oper_bw": int(oper_digits) if oper_digits else 80,
+        "rows": [
+            {"bandwidth": "HT20", "label": "20 MHz", "channels": _nums(_chunk("20"), 7)},
+            {"bandwidth": "HT40", "label": "40 MHz", "channels": _nums(_chunk("40"), 5)},
+            {"bandwidth": "HT80", "label": "80 MHz", "channels": _nums(_chunk("80"), 3)},
+            {"bandwidth": "HT160", "label": "160 MHz", "channels": _nums(_chunk("160"), 3)},
+        ],
+    }
+    try:
+        allowed = _device_allowed_channels(ip, user, password)
+    except Exception as exc:
+        _log(f"{ip} channels.json allow-list unavailable: {exc}")
+        allowed = {}
+    result["bw_validation"] = validate_best_channels_by_bw(result, allowed_by_bw=allowed)
+    if result["bw_validation"].get("rows"):
+        result["rows"] = result["bw_validation"]["rows"]
+    return result
 
 
 def monitor_ddrs(
@@ -752,17 +1043,19 @@ def run_campaign(args: argparse.Namespace) -> int:
         previous_stamp=previous_stamp,
         timeout_s=args.dcs_timeout,
     )
-    air = wait_primary_on_best(
-        args.primary,
-        user,
-        password,
-        best["channels"],
-        timeout_s=args.dcs_timeout,
+    # Do NOT wait for DCS to hop to best[0] — that first trigger does not fire
+    # when the current operating channel is healthy (no PER). Use air channel.
+    air, findings = note_no_first_switch(
+        args.primary, user, password, best["channels"]
     )
-    op_channel = air.get("channel") or (best["channels"][0] if best["channels"] else None)
+    op_channel = air.get("channel")
     if op_channel is None:
         raise RuntimeError("primary has no operating channel after DCS")
 
+    _log(
+        f"configuring secondary manually onto primary operating channel {op_channel} "
+        f"(not forcing best-3 rank-1)"
+    )
     sec_channel, _ = sync_secondary_to_primary(
         args.primary,
         args.secondary,
@@ -781,17 +1074,27 @@ def run_campaign(args: argparse.Namespace) -> int:
     )
 
     ui_capture = {"shots": {}, "texts": {}}
+    device_best = {}
     luci = None
     try:
         luci = _LuciLogs(args.primary, user, password)
         luci.open()
         ui_capture = luci.capture(out_dir, stamp)
-        _log("captured Radio1 Wireless/DDRS event logs from LuCI")
+        try:
+            spectrum = luci.capture_spectrum(out_dir, stamp)
+            ui_capture.setdefault("shots", {}).update(spectrum.get("shots") or {})
+        except Exception as exc:
+            _log(f"LuCI spectrum capture skipped: {exc}")
+        _log("captured Radio1 Wireless/DDRS logs + spectrum from LuCI")
     except Exception as exc:
         _log(f"LuCI log capture skipped: {exc}")
     finally:
         if luci:
             luci.close()
+    try:
+        device_best = read_device_best_channels(args.primary, user, password)
+    except Exception as exc:
+        _log(f"device best list skipped: {exc}")
 
     result = monitor_ddrs(
         args.primary,
@@ -807,18 +1110,31 @@ def run_campaign(args: argparse.Namespace) -> int:
 
     stop_link_test(args.secondary, user, password)
 
-    # Final UI snapshot
+    # Final UI snapshot (logs + spectrum)
     try:
         luci = _LuciLogs(args.primary, user, password)
         luci.open()
         ui_capture_end = luci.capture(out_dir, f"{stamp}_end")
         for key, path in (ui_capture_end.get("shots") or {}).items():
             ui_capture.setdefault("shots", {})[f"end_{key}"] = path
+            # Keep latest canonical aliases for the report
+            ui_capture.setdefault("shots", {})[key] = path
         for key, text in (ui_capture_end.get("texts") or {}).items():
             ui_capture.setdefault("texts", {})[f"end_{key}"] = text
+        try:
+            spectrum_end = luci.capture_spectrum(out_dir, f"{stamp}_end")
+            for key, path in (spectrum_end.get("shots") or {}).items():
+                ui_capture.setdefault("shots", {})[f"end_{key}"] = path
+                ui_capture.setdefault("shots", {})[key] = path
+        except Exception as exc:
+            _log(f"final spectrum capture skipped: {exc}")
         luci.close()
     except Exception as exc:
         _log(f"final LuCI capture skipped: {exc}")
+    try:
+        device_best = read_device_best_channels(args.primary, user, password)
+    except Exception:
+        pass
 
     failures = list(result.get("failures") or [])
     passes = list(result.get("passes") or [])
@@ -850,6 +1166,9 @@ def run_campaign(args: argparse.Namespace) -> int:
         "best_ht80": best["channels"],
         "best_raw": best.get("raw"),
         "operating_channel": op_channel,
+        "secondary_synced_to": sec_channel,
+        "no_first_dcs_switch": True,
+        "findings": findings,
         "link_test_mbps": 5,
         "monitor_seconds": args.monitor_seconds,
         "per_limit": args.per_limit,
@@ -857,6 +1176,7 @@ def run_campaign(args: argparse.Namespace) -> int:
         "passes": passes,
         "failures": failures,
         "monitor": result,
+        "device_best": device_best,
         "ui_logs": ui_capture,
         "dmesg_tail": _dmesg_ddrs(args.primary, user, password, 60),
         "ddrs_log_tail": _tail_file(args.primary, user, password, "/tmp/kwn-wifi1-ddrs-rate.log", 60),
