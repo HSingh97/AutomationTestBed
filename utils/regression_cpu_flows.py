@@ -112,6 +112,10 @@ class CpuSample:
     mem_total_mb: float
     dl_mbps: float | None = None
     ul_mbps: float | None = None
+    cpe_cpu_pct: float | None = None
+    cpe_mem_used_pct: float | None = None
+    cpe_mem_used_mb: float | None = None
+    cpe_mem_total_mb: float | None = None
 
 
 @dataclass
@@ -258,8 +262,9 @@ def mem_used_from_kb(total_kb: int, avail_kb: int) -> tuple[float, float, float]
     )
 
 
-def snmp_get(cfg: CpuMonitorConfig, oids: list[str]) -> list[str]:
+def snmp_get(cfg: CpuMonitorConfig, oids: list[str], *, host: str | None = None) -> list[str]:
     """One snmpget from this host. Values only, in request order."""
+    target = (host or cfg.bts_ip).strip()
     cmd = [
         "snmpget",
         "-v2c",
@@ -270,19 +275,19 @@ def snmp_get(cfg: CpuMonitorConfig, oids: list[str]) -> list[str]:
         "2",
         "-r",
         "1",
-        cfg.bts_ip,
+        target,
         *oids,
     ]
     raw = run_local(cmd, timeout_s=20)
     lines = [line.strip() for line in raw.splitlines() if line.strip()]
     if len(lines) != len(oids) or any("No Such" in line or line.startswith("Timeout") for line in lines):
-        raise RuntimeError(f"SNMP sample failed: {raw.strip()[:240]}")
+        raise RuntimeError(f"SNMP sample failed on {target}: {raw.strip()[:240]}")
     return lines
 
 
-def read_cpu_mem(cfg: CpuMonitorConfig) -> tuple[float, float, float, float]:
+def read_cpu_mem(cfg: CpuMonitorConfig, *, host: str | None = None) -> tuple[float, float, float, float]:
     """CPU busy percent from sysInfoCPUUsage, and memory used from UCD-SNMP."""
-    cpu_s, total_s, avail_s = snmp_get(cfg, [OID_CPU_USAGE, OID_MEM_TOTAL, OID_MEM_AVAIL])
+    cpu_s, total_s, avail_s = snmp_get(cfg, [OID_CPU_USAGE, OID_MEM_TOTAL, OID_MEM_AVAIL], host=host)
     try:
         cpu = parse_cpu_usage(cpu_s)
         total_kb = int(float(total_s))
@@ -291,6 +296,18 @@ def read_cpu_mem(cfg: CpuMonitorConfig) -> tuple[float, float, float, float]:
         raise RuntimeError(f"SNMP CPU/memory was not numeric: {cpu_s!r} {total_s!r} {avail_s!r}") from exc
     used_pct, used_mb, total_mb = mem_used_from_kb(total_kb, avail_kb)
     return cpu, used_pct, used_mb, total_mb
+
+
+def read_cpe_cpu_mem(
+    cfg: CpuMonitorConfig,
+) -> tuple[float | None, float | None, float | None, float | None]:
+    """Best-effort CPE CPU/memory over SNMP; returns Nones if CPE IP is unset or unreachable."""
+    if not (cfg.cpe_ip or "").strip():
+        return None, None, None, None
+    try:
+        return read_cpu_mem(cfg, host=cfg.cpe_ip)
+    except Exception:
+        return None, None, None, None
 
 
 def read_station_count(cfg: CpuMonitorConfig) -> int:
@@ -330,6 +347,7 @@ def poll_cpu_mem(
     for index in range(points):
         elapsed = time.monotonic() - t0
         cpu, mem_pct, mem_mb, mem_total = read_cpu_mem(cfg)
+        cpe_cpu, cpe_mem_pct, cpe_mem_mb, cpe_mem_total = read_cpe_cpu_mem(cfg)
         samples.append(
             CpuSample(
                 t_s=max(0, int(round(elapsed))),
@@ -337,11 +355,20 @@ def poll_cpu_mem(
                 mem_used_pct=mem_pct,
                 mem_used_mb=mem_mb,
                 mem_total_mb=mem_total,
+                cpe_cpu_pct=cpe_cpu,
+                cpe_mem_used_pct=cpe_mem_pct,
+                cpe_mem_used_mb=cpe_mem_mb,
+                cpe_mem_total_mb=cpe_mem_total,
             )
         )
+        cpe_msg = (
+            f" cpe_cpu={cpe_cpu}% cpe_mem={cpe_mem_pct}%"
+            if cpe_cpu is not None
+            else ""
+        )
         print(
-            f"  t={samples[-1].t_s}s cpu={samples[-1].cpu_pct}% "
-            f"mem={samples[-1].mem_used_pct}%",
+            f"  t={samples[-1].t_s}s bts_cpu={samples[-1].cpu_pct}% "
+            f"bts_mem={samples[-1].mem_used_pct}%{cpe_msg}",
             flush=True,
         )
         if index + 1 < points:
@@ -701,6 +728,7 @@ def capture_with_trex(cfg: CpuMonitorConfig, *, settle_s: int) -> tuple[list[Cpu
         except Exception as exc:
             print(f"[cpu] sample failed: {exc}", flush=True)
             return
+        cpe_cpu, cpe_mem_pct, cpe_mem_mb, cpe_mem_total = read_cpe_cpu_mem(cfg)
         sample = CpuSample(
             t_s=max(0, int(round(elapsed - capture_started))),
             cpu_pct=cpu,
@@ -709,11 +737,20 @@ def capture_with_trex(cfg: CpuMonitorConfig, *, settle_s: int) -> tuple[list[Cpu
             mem_total_mb=mem_total,
             dl_mbps=dl_mbps,
             ul_mbps=ul_mbps,
+            cpe_cpu_pct=cpe_cpu,
+            cpe_mem_used_pct=cpe_mem_pct,
+            cpe_mem_used_mb=cpe_mem_mb,
+            cpe_mem_total_mb=cpe_mem_total,
         )
         samples.append(sample)
         next_due += poll
+        cpe_msg = (
+            f" cpe_cpu={cpe_cpu}% cpe_mem={cpe_mem_pct}%"
+            if cpe_cpu is not None
+            else ""
+        )
         print(
-            f"  t={sample.t_s}s cpu={sample.cpu_pct}% mem={sample.mem_used_pct}% "
+            f"  t={sample.t_s}s bts_cpu={sample.cpu_pct}% bts_mem={sample.mem_used_pct}%{cpe_msg} "
             f"dl={_mbps_text(dl_mbps)}Mbps ul={_mbps_text(ul_mbps)}Mbps",
             flush=True,
         )
@@ -1438,7 +1475,8 @@ def write_cpu_report(cfg: CpuMonitorConfig, results: list[CpuCaseResult]) -> Pat
     pass_cls = "ok" if failed == 0 and results else "bad" if passed == 0 else "warn"
     csv_rows = [[
         "case", "scenario", "title", "t_s", "cpu_pct", "mem_used_pct",
-        "mem_used_mb", "mem_total_mb", "dl_mbps", "ul_mbps", "stations",
+        "mem_used_mb", "mem_total_mb", "cpe_cpu_pct", "cpe_mem_used_pct",
+        "cpe_mem_used_mb", "cpe_mem_total_mb", "dl_mbps", "ul_mbps", "stations",
     ]]
     summary_rows: list[str] = []
     detail_blocks: list[str] = []
@@ -1453,6 +1491,8 @@ def write_cpu_report(cfg: CpuMonitorConfig, results: list[CpuCaseResult]) -> Pat
         shown = shown_ids[index]
         cpu_vals = [row.cpu_pct for row in result.samples]
         mem_vals = [row.mem_used_pct for row in result.samples]
+        cpe_cpu_vals = [row.cpe_cpu_pct for row in result.samples if row.cpe_cpu_pct is not None]
+        cpe_mem_vals = [row.cpe_mem_used_pct for row in result.samples if row.cpe_mem_used_pct is not None]
         status = "PASS" if result.ok else "FAIL"
         row_cls = "row-pass" if result.ok else "row-fail"
         cpu_txt = (
@@ -1461,6 +1501,12 @@ def write_cpu_report(cfg: CpuMonitorConfig, results: list[CpuCaseResult]) -> Pat
             else "—"
         )
         mem_txt = f"{_avg(mem_vals):.1f}" if mem_vals else "—"
+        cpe_cpu_txt = (
+            f"{min(cpe_cpu_vals):.2f} / {_avg(cpe_cpu_vals, 2):.2f} / {max(cpe_cpu_vals):.2f}"
+            if cpe_cpu_vals
+            else "—"
+        )
+        cpe_mem_txt = f"{_avg(cpe_mem_vals):.1f}" if cpe_mem_vals else "—"
         link = "Up" if result.case.link_up else "Down"
         page = "Open" if result.case.webpage_open else "Closed"
         traffic = "Yes" if result.case.throughput else "No"
@@ -1476,6 +1522,8 @@ def write_cpu_report(cfg: CpuMonitorConfig, results: list[CpuCaseResult]) -> Pat
             f"<td>{link}</td><td>{page}</td><td>{traffic}</td>"
             f"<td class='mono'>{cpu_txt}</td>"
             f"<td class='mono'>{mem_txt}</td>"
+            f"<td class='mono'>{cpe_cpu_txt}</td>"
+            f"<td class='mono'>{cpe_mem_txt}</td>"
             f"<td class='mono'>{dl_txt}</td>"
             f"<td class='mono'>{ul_txt}</td>"
             f"<td class='mono'>{sta_txt}</td>"
@@ -1494,15 +1542,22 @@ def write_cpu_report(cfg: CpuMonitorConfig, results: list[CpuCaseResult]) -> Pat
                 row.mem_used_pct,
                 row.mem_used_mb,
                 row.mem_total_mb,
+                "" if row.cpe_cpu_pct is None else row.cpe_cpu_pct,
+                "" if row.cpe_mem_used_pct is None else row.cpe_mem_used_pct,
+                "" if row.cpe_mem_used_mb is None else row.cpe_mem_used_mb,
+                "" if row.cpe_mem_total_mb is None else row.cpe_mem_total_mb,
                 "" if row.dl_mbps is None else row.dl_mbps,
                 "" if row.ul_mbps is None else row.ul_mbps,
                 "" if result.stations is None else result.stations,
             ])
             mem_cell = f"<td class='mono'>{row.mem_used_mb}</td>" if show_mem_mb else ""
+            cpe_cpu_cell = "—" if row.cpe_cpu_pct is None else str(row.cpe_cpu_pct)
+            cpe_mem_cell = "—" if row.cpe_mem_used_pct is None else str(row.cpe_mem_used_pct)
             sample_rows.append(
                 "<tr>"
                 f"<td class='mono'>{row.t_s}</td><td class='mono'>{row.cpu_pct}</td>"
                 f"<td class='mono'>{row.mem_used_pct}</td>{mem_cell}"
+                f"<td class='mono'>{cpe_cpu_cell}</td><td class='mono'>{cpe_mem_cell}</td>"
                 f"<td class='mono'>{_mbps_text(row.dl_mbps)}</td>"
                 f"<td class='mono'>{_mbps_text(row.ul_mbps)}</td>"
                 "</tr>"
@@ -1516,23 +1571,24 @@ def write_cpu_report(cfg: CpuMonitorConfig, results: list[CpuCaseResult]) -> Pat
         tput_chart = _tput_svg(result.samples)
         note = f"<p>{escape(result.iperf_note)}</p>" if result.iperf_note else ""
         err = f"<p class='note-fail'>{escape(result.error)}</p>" if result.error else ""
-        mem_head = "<th>Mem MB</th>" if show_mem_mb else ""
+        mem_head = "<th>BTS Mem MB</th>" if show_mem_mb else ""
         tput_meta = ""
         if dl_vals or ul_vals:
             tput_meta = f" · DL {escape(dl_txt)} / UL {escape(ul_txt)} Mbps"
+        cpe_meta = f" · CPE CPU {escape(cpe_cpu_txt)}%" if cpe_cpu_vals else ""
         detail_blocks.append(
             f"<details class='scenario span-12' id='scenario-{escape(shown)}'>"
             f"<summary>"
             f"<span class='scenario-title'><span class='swatch' style='background:{color}'></span>"
             f"Scenario {escape(shown)} — {escape(result.case.title)}</span>"
-            f"<span class='scenario-meta'>CPU {escape(cpu_txt)}% · mem {escape(mem_txt)}%"
-            f"{tput_meta} · sta {escape(sta_txt)} {_status_pill(status)}</span>"
+            f"<span class='scenario-meta'>BTS CPU {escape(cpu_txt)}% · mem {escape(mem_txt)}%"
+            f"{cpe_meta}{tput_meta} · sta {escape(sta_txt)} {_status_pill(status)}</span>"
             f"</summary>"
             f"<div class='scenario-body'>{note}{err}{chart}{tput_chart}"
             f"<details class='samples'><summary>Samples ({len(result.samples)})</summary>"
             f"<div class='table-scroll'><table class='data-table'>"
-            f"<thead><tr><th>t (s)</th><th>CPU %</th><th>Mem %</th>{mem_head}"
-            f"<th>DL Mbps</th><th>UL Mbps</th></tr></thead>"
+            f"<thead><tr><th>t (s)</th><th>BTS CPU %</th><th>BTS Mem %</th>{mem_head}"
+            f"<th>CPE CPU %</th><th>CPE Mem %</th><th>DL Mbps</th><th>UL Mbps</th></tr></thead>"
             f"<tbody>{''.join(sample_rows)}</tbody></table></div></details></div></details>"
         )
     with csv_path.open("w", newline="", encoding="utf-8") as handle:
@@ -1669,7 +1725,8 @@ def write_cpu_report(cfg: CpuMonitorConfig, results: list[CpuCaseResult]) -> Pat
           <thead>
             <tr>
               <th>#</th><th>Condition</th><th>Link</th><th>Page</th><th>Throughput</th>
-              <th>CPU min / avg / max %</th><th>Mem avg %</th>
+              <th>BTS CPU min / avg / max %</th><th>BTS Mem avg %</th>
+              <th>CPE CPU min / avg / max %</th><th>CPE Mem avg %</th>
               <th>DL avg Mbps</th><th>UL avg Mbps</th><th>Stations</th><th>Result</th>
             </tr>
           </thead>
