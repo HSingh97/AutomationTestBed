@@ -213,10 +213,12 @@ def _wait_link(
     _log(f"{ip} link wait {wait_s}s ({mode}) every {LINK_POLL_S}s expect ch {expect}")
     deadline = time.monotonic() + wait_s
     last = {"channel": None, "frequency_mhz": None, "iwconfig": ""}
+    last_err: str = ""
     while time.monotonic() < deadline:
         try:
             last = _operating(ip, user, password)
             if expect is not None and last.get("channel") not in (None, int(expect)):
+                _log(f"{ip} poll: on ch {last.get('channel')}, waiting for ch {expect}")
                 time.sleep(LINK_POLL_S)
                 continue
             if _station_count(ip, user, password) >= 1:
@@ -225,10 +227,13 @@ def _wait_link(
                     continue
                 _log(f"{ip} station associated on {last.get('channel')}")
                 return last
-        except Exception:
-            pass
+            _log(f"{ip} poll: ch {last.get('channel')}, no station yet")
+        except Exception as exc:
+            last_err = str(exc)[:300]
+            _log(f"{ip} poll error: {last_err}")
         time.sleep(LINK_POLL_S)
-    raise RuntimeError(f"{ip} link did not return (station association, waited {wait_s}s)")
+    detail = f"; last poll error: {last_err}" if last_err else ""
+    raise RuntimeError(f"{ip} link did not return (station association, waited {wait_s}s){detail}")
 
 
 def _enable_dcs_ddrs(ip: str, user: str, password: str, *, rtx: int | None = None) -> None:

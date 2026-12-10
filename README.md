@@ -439,7 +439,7 @@ python3 scripts/generate_automation_coverage.py
 
 `traffic/performance_matrix.py` sweeps **bandwidth × MCS × DL/UL ratio**, configures the DUT, runs **TRex stats-check**, validates link rates, and writes JSON/CSV/HTML reports. Jenkins publishes the **Grafana-style** HTML as `Senao_Performance_*.html` by default (classic table kept alongside).
 
-**Fixed matrix ratio:** 75:25 DL:UL (configurable per profile).
+**Fixed matrix ratio:** 50:50 DL:UL (configurable per profile).
 
 **Dynamic targets (default):** from `traffic/operating_rate_table.py` (product spec sheet) × efficiency factor (default 70–75%). Example: HT20 + MCS23 → operating rate from the sheet → effective TRex offer at efficiency %.
 

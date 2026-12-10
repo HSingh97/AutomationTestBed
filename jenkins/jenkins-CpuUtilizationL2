@@ -127,12 +127,22 @@ pipeline {
             defaultValue: 'enp1s0',
             description: 'Agent NIC facing the CPE data port'
         )
+        string(
+            name: 'DL Mbps',
+            defaultValue: '80',
+            description: 'Downlink throughput in Mbps for cases 5 & 6 (L2)'
+        )
+        string(
+            name: 'UL Mbps',
+            defaultValue: '80',
+            description: 'Uplink throughput in Mbps for cases 5 & 6 (L2)'
+        )
         booleanParam(name: 'NO_LINK_CLOSED', defaultValue: true, description: '1 — No link, webpage closed')
         booleanParam(name: 'LINK_CLOSED', defaultValue: true, description: '2 — Link up, webpage closed')
         booleanParam(name: 'NO_LINK_OPEN', defaultValue: true, description: '3 — No link, webpage open')
         booleanParam(name: 'LINK_OPEN', defaultValue: true, description: '4 — Link up, webpage open')
-        booleanParam(name: 'THROUGHPUT', defaultValue: false, description: '5 — Link up, webpage open, L2 80+80')
-        booleanParam(name: 'THROUGHPUT_CLOSED', defaultValue: false, description: '6 — Link up, webpage closed, L2 80+80')
+        booleanParam(name: 'THROUGHPUT', defaultValue: false, description: '5 — Link up, webpage open, L2 throughput')
+        booleanParam(name: 'THROUGHPUT_CLOSED', defaultValue: false, description: '6 — Link up, webpage closed, L2 throughput')
     }
 
     stages {
@@ -142,6 +152,8 @@ pipeline {
                     def recordSeconds = captureSeconds(params.Duration, 10)
                     def settle = positiveInt(params.Settle, 'Settle', 30)
                     def poll = positiveInt(params.Poll, 'Poll', 5)
+                    def dlMbps = positiveInt(params['DL Mbps'], 'DL Mbps', 80)
+                    def ulMbps = positiveInt(params['UL Mbps'], 'UL Mbps', 80)
                     if (recordSeconds < poll) {
                         error('Duration must cover at least one poll interval')
                     }
@@ -156,6 +168,7 @@ pipeline {
                     echo "Duration:   ${recordSeconds}s"
                     echo "Settle:     ${settle}s"
                     echo "Poll:       ${poll}s"
+                    echo "Throughput: DL ${dlMbps} Mbps / UL ${ulMbps} Mbps"
                     echo "Node:       ${env.NODE_NAME}"
                     echo '------------------------------------------'
                     def btsIp = (params['BTS IP'] ?: '').trim()
@@ -206,6 +219,8 @@ pipeline {
                     def recordSeconds = captureSeconds(params.Duration, 10)
                     def settle = positiveInt(params.Settle, 'Settle', 30)
                     def poll = positiveInt(params.Poll, 'Poll', 5)
+                    def dlMbps = positiveInt(params['DL Mbps'], 'DL Mbps', 80)
+                    def ulMbps = positiveInt(params['UL Mbps'], 'UL Mbps', 80)
                     def btsIp = (params['BTS IP'] ?: '').trim()
                     def cpeIp = (params['CPE IP'] ?: '').trim()
                     def cases = selectedCases().split(',')
@@ -221,6 +236,8 @@ pipeline {
                     cmd.append(" --duration ${recordSeconds}")
                     cmd.append(" --settle ${settle}")
                     cmd.append(" --poll ${poll}")
+                    cmd.append(" --dl-mbps ${dlMbps}")
+                    cmd.append(" --ul-mbps ${ulMbps}")
                     if (btsIp) {
                         cmd.append(" --bts '${btsIp}'")
                     }

@@ -72,7 +72,34 @@ _EXTRA_CSS = """
     .heat-warn { background: var(--warn-soft); border-color: var(--warn-line); color: var(--warn); }
     .heat-partial { background: #fff1f2; border-color: #fecdd3; color: #be123c; }
     .pill.partial { color: #be123c; background: #fff1f2; border: 1px solid #fecdd3; }
+    .pill.ath-down {
+      color: #7f1d1d;
+      background: #fee2e2;
+      border: 1px solid #f87171;
+      font-weight: 700;
+    }
     i.lg.partial { background: #be123c; }
+    i.lg.ath-down { background: #b91c1c; }
+    .heat-ath {
+      background: #fee2e2;
+      border-color: #f87171;
+      color: #7f1d1d;
+      font-weight: 700;
+    }
+    tr.row-ath-down > td {
+      background: #fef2f2 !important;
+    }
+    .ath-down-banner {
+      margin: 0 0 12px;
+      padding: 12px 14px;
+      border-radius: 12px;
+      border: 1px solid #f87171;
+      background: #fef2f2;
+      color: #7f1d1d;
+      font-size: 14px;
+      line-height: 1.45;
+    }
+    .ath-down-banner strong { color: #450a0a; }
     .hero-shell {
       background: linear-gradient(135deg, #0f172a 0%, #1e3a8a 60%, #2563eb 100%);
       border: none;
@@ -438,7 +465,13 @@ def _mark_gap(
 
 
 def _row_status(row: dict[str, str]) -> str:
-    """fail, partial, rate, or pass. An unexpected drop is partial even if the ping returns."""
+    """ath_down, fail, partial, rate, or pass.
+
+    ``ath_down`` means ``iwconfig athN`` showed No such device / interface gone
+    (driver crash or radio disabled) — treated as a hard problem.
+    """
+    if (row.get("ath_up") or "").strip().lower() in {"no", "0", "false"}:
+        return "ath_down"
     if not _passed(row):
         return "fail"
     if row.get("link_drop") == "dropped":
@@ -486,17 +519,23 @@ def _or(*values: str, fallback: str = "—") -> str:
 
 
 def _rf_number(raw: str) -> float | None:
-    """Parse SNR / RSSI / noise display text into a float (ignores unit suffix)."""
+    """Parse SNR / RSSI / noise display text into a float (ignores unit suffix).
+
+    Bare ``0`` is treated as missing (stats often read zero during CAC / before assoc).
+    """
     text = (raw or "").strip()
-    if not text or text in {"-", "—"}:
+    if not text or text in {"-", "—", "0", "0.0"}:
         return None
     match = _NUM_RE.search(text.replace("dBm", " ").replace("dB", " "))
     if not match:
         return None
     try:
-        return float(match.group(0))
+        value = float(match.group(0))
     except ValueError:
         return None
+    if value == 0:
+        return None
+    return value
 
 
 def rf_variation_report(
@@ -554,7 +593,13 @@ def link_view(row: dict[str, str]) -> dict[str, str]:
     """Fields shown for one channel, in the radio link-statistics layout."""
     rate = link_rate_check(row)
     status = _row_status(row)
-    result = {"fail": "FAIL", "partial": "Partial", "rate": "Rate", "pass": "PASS"}[status]
+    result = {
+        "ath_down": "ATH DOWN",
+        "fail": "FAIL",
+        "partial": "Partial",
+        "rate": "Rate",
+        "pass": "PASS",
+    }[status]
     tx = _raw(row, "tx_rate")
     if not tx:
         tx = rate["label"] if rate["label"] != "—" else ""
@@ -565,6 +610,9 @@ def link_view(row: dict[str, str]) -> dict[str, str]:
             f"{_frequency_ghz(int(row['channel']))} GHz" if str(row.get("channel") or "").isdigit() else "—"
         ),
         "result": result,
+        "ath_up": _or(_raw(row, "ath_up")),
+        "ath_state": _or(_raw(row, "ath_state")),
+        "ath_detail": _or(_raw(row, "ath_detail")),
         "active_local": _or(_raw(row, "active_channel")),
         "active_remote": _or(_raw(row, "active_remote")),
         "device_uptime": _or(_raw(row, "device_uptime")),
@@ -590,12 +638,13 @@ def link_view(row: dict[str, str]) -> dict[str, str]:
     }
 
 
-_LINK_COLSPAN = 22
+_LINK_COLSPAN = 23
 
 _LINK_HEAD = """
             <tr>
               <th rowspan="2">Channel</th>
               <th rowspan="2">Status</th>
+              <th rowspan="2">ath1</th>
               <th colspan="2">Active Channel</th>
               <th rowspan="2">Device Uptime</th>
               <th rowspan="2">Remote IP</th>
@@ -661,9 +710,10 @@ def write_channel_connectivity_report(
     tested = len(rows)
     statuses = [_row_status(row) for row in rows]
     passed = sum(1 for status in statuses if status in {"pass", "rate"})
-    failed = sum(1 for status in statuses if status == "fail")
+    failed = sum(1 for status in statuses if status in {"fail", "ath_down"})
     partial = sum(1 for status in statuses if status == "partial")
     rate_warn = sum(1 for status in statuses if status == "rate")
+    ath_down_n = sum(1 for status in statuses if status == "ath_down")
     planned = sum(len(items) for items in channels_by_bw.values())
     rate_sub = (
         f"{rate_warn} linked at the wrong iwconfig rate"
@@ -707,6 +757,27 @@ def write_channel_connectivity_report(
             + "<br>".join(escape(note) for note in rf_notes)
             + "</div>"
         )
+    ath_down_rows = [
+        row for row in rows
+        if (row.get("ath_up") or "").strip().lower() in {"no", "0", "false"}
+    ]
+    ath_banner = ""
+    if ath_down_rows:
+        bits = []
+        for row in ath_down_rows[:12]:
+            bits.append(
+                f"{escape(row.get('bandwidth') or '')} ch {escape(str(row.get('channel') or ''))}: "
+                f"{escape(row.get('ath_detail') or row.get('ath_state') or 'ath1 down')}"
+            )
+        extra = "" if len(ath_down_rows) <= 12 else f"<br>…and {len(ath_down_rows) - 12} more"
+        ath_banner = (
+            "<div class='ath-down-banner'><strong>ath1 interface missing/disabled</strong> "
+            f"on {len(ath_down_rows)} channel(s) — likely radio crash or vap disabled. "
+            "Checked each iteration with <code>iwconfig ath1</code>.<br>"
+            + "<br>".join(bits)
+            + extra
+            + "</div>"
+        )
 
     heat_rows: list[str] = []
     catalog: dict[str, dict] = {}
@@ -723,16 +794,34 @@ def write_channel_connectivity_report(
                 continue
             rate = link_rate_check(row)
             status = _row_status(row)
-            result = {"fail": "Fail", "partial": "Partial", "rate": "Rate", "pass": "Pass"}[status]
-            heat = {"fail": "fail", "partial": "partial", "rate": "warn", "pass": "pass"}[status]
+            result = {
+                "ath_down": "ATH DOWN",
+                "fail": "Fail",
+                "partial": "Partial",
+                "rate": "Rate",
+                "pass": "Pass",
+            }[status]
+            heat = {
+                "ath_down": "ath",
+                "fail": "fail",
+                "partial": "partial",
+                "rate": "warn",
+                "pass": "pass",
+            }[status]
             key = _cell_key(bandwidth, channel)
             loss = _loss_label(row.get("ping_detail") or "")
-            cell_text = {"warn": "✓", "partial": "Drop"}.get(heat, loss)
+            cell_text = {
+                "warn": "✓",
+                "partial": "Drop",
+                "ath": "ath↓",
+            }.get(heat, loss)
             title = (
                 f"{bandwidth} {channel} · {_frequency_ghz(channel)} GHz · "
                 f"{result} · {_link_label(row.get('link_drop') or '')} · "
                 f"{row.get('ping_detail') or '—'}"
             )
+            if row.get("ath_up") == "no":
+                title += f" · ath1 {row.get('ath_detail') or row.get('ath_state') or 'down'}"
             if rate["note"]:
                 title += f" · {rate['note']}"
             cells.append(
@@ -747,6 +836,9 @@ def write_channel_connectivity_report(
                 "channel": view["channel"],
                 "frequency": view["frequency"],
                 "result": view["result"],
+                "ath_up": view["ath_up"],
+                "ath_state": view["ath_state"],
+                "ath_detail": view["ath_detail"],
                 "active_local": view["active_local"],
                 "active_remote": view["active_remote"],
                 "device_uptime": view["device_uptime"],
@@ -783,6 +875,8 @@ def write_channel_connectivity_report(
             group_status = [_row_status(item) for item in group]
             if group_status and all(item == "pass" for item in group_status):
                 banner, banner_cls = "PASS", "banner-pass"
+            elif any(item == "ath_down" for item in group_status):
+                banner, banner_cls = "ATH DOWN", "banner-fail"
             elif any(item == "fail" for item in group_status):
                 banner, banner_cls = "FAIL", "banner-fail"
             else:
@@ -797,7 +891,10 @@ def write_channel_connectivity_report(
         channel = int(row["channel"])
         tone = _bw_tone(bandwidth)
         status = _row_status(row)
-        if status == "fail":
+        if status == "ath_down":
+            row_cls = "row-ath-down"
+            pill = "<span class='pill ath-down'>ATH DOWN</span>"
+        elif status == "fail":
             row_cls = "row-fail"
             pill = _status_pill("FAIL")
         elif status == "partial":
@@ -812,6 +909,8 @@ def write_channel_connectivity_report(
         view = link_view(row)
         flagged = rf_flags.get((bandwidth, str(channel)), set())
         note = f"<div class='cell-rate-note'>{escape(view['rate_note'])}</div>" if view["rate_note"] else ""
+        ath_cls = "mono rf-vary" if status == "ath_down" else "mono"
+        ath_text = view["ath_state"] if view["ath_state"] != "—" else ("up" if view["ath_up"] == "yes" else "down")
         freq = _frequency_ghz(channel)
         log_rows.append(
             f"<tr class='{row_cls} bw-tone-{tone}'>"
@@ -819,6 +918,7 @@ def write_channel_connectivity_report(
             f"<span class='ch-num'>{channel}</span>"
             f"<span class='ch-freq'>{escape(freq)}&nbsp;GHz</span></td>"
             f"<td>{pill}</td>"
+            f"<td class='{ath_cls}' title='{escape(view['ath_detail'])}'>{escape(ath_text)}</td>"
             f"<td class='mono'>{escape(view['active_local'])}</td>"
             f"<td class='mono'>{escape(view['active_remote'])}</td>"
             f"<td>{escape(view['device_uptime'])}</td>"
@@ -896,7 +996,7 @@ def write_channel_connectivity_report(
         <article class="ov-card">
           <div class="ov-label">Failed</div>
           <div class="ov-value">{failed}<span>ch</span></div>
-          <div class="ov-sub">ping down or channel mismatch</div>
+          <div class="ov-sub">{ath_down_n} ath1 down · rest ping/config fail</div>
         </article>
         <article class="ov-card">
           <div class="ov-label">Plan</div>
@@ -959,9 +1059,10 @@ def write_channel_connectivity_report(
         <span><i class="lg pass"></i> Pass</span>
         <span><i class="lg skip"></i> Link rate</span>
         <span><i class="lg fail"></i> Fail</span>
+        <span><i class="lg ath-down"></i> ath1 down</span>
         <span><i class="lg partial"></i> Link drop</span>
         <span><i class="lg empty"></i> Not tested</span>
-        <span class="legend-note">Rose Drop = the link broke on a non-DFS channel · DFS drop is expected and stays pass or rate · click a cell for the link result</span>
+        <span class="legend-note">ath↓ = iwconfig ath1 missing/disabled · Rose Drop = link broke on a non-DFS channel · DFS CAC drop is expected · click a cell for the link result</span>
       </div>
     </section>
 
@@ -981,6 +1082,7 @@ def write_channel_connectivity_report(
             <tr>
               <td id="dCh" class="mono ch-cell"><span class="ch-num">{escape(first.get("channel", "—"))}</span><span class="ch-freq">{escape(first.get("frequency", "—"))}</span></td>
               <td id="dResult">{escape(first.get("result", "—"))}</td>
+              <td id="dAth" class="mono">{escape(first.get("ath_state", "—"))}</td>
               <td id="dActL" class="mono">{escape(first.get("active_local", "—"))}</td>
               <td id="dActR" class="mono">{escape(first.get("active_remote", "—"))}</td>
               <td id="dUp">{escape(first.get("device_uptime", "—"))}</td>
@@ -1019,6 +1121,7 @@ def write_channel_connectivity_report(
           <p class="panel-desc">RSSI (SNR + noise), noise floor in dBm, and SNR captured on the BTS link when the channel is up. Orange cells mark &gt;{RF_VARIATION_LIMIT_DB:.0f} dB spread across channels.</p>
         </div>
       </div>
+      {ath_banner}
       {rf_banner}
       <div class="table-scroll">
         <table class="data-table link-grid" id="iterLog">
@@ -1047,6 +1150,10 @@ def write_channel_connectivity_report(
         "<span class='ch-num'>" + cell.channel + "</span>"
         + "<span class='ch-freq'>" + cell.frequency + "</span>";
       document.getElementById("dResult").textContent = cell.result;
+      const athNode = document.getElementById("dAth");
+      athNode.textContent = cell.ath_state || "—";
+      athNode.title = cell.ath_detail || "";
+      athNode.className = (cell.ath_up === "no") ? "mono rf-vary" : "mono";
       document.getElementById("dActL").textContent = cell.active_local;
       document.getElementById("dActR").textContent = cell.active_remote;
       document.getElementById("dUp").textContent = cell.device_uptime;

@@ -889,7 +889,7 @@ TRAFFIC_DEFAULTS = {
 PERFORMANCE_DEFAULTS = {
     "bandwidths": ["HT20", "HT40", "HT80"],
     "mcs_rates": [f"MCS{i}" for i in range(24)],
-    "ratios": ["75:25"],
+    "ratios": ["50:50"],
     "target_mbps": 800,
     "efficiency_factor": 0.75,
     "use_dynamic_target": True,

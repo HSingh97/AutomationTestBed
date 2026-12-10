@@ -88,6 +88,8 @@ def main() -> int:
     )
     parser.add_argument("--l2-bts-iface", default="enp4s0", help="NIC facing the BTS data port")
     parser.add_argument("--l2-cpe-iface", default="enp1s0", help="NIC facing the CPE data port")
+    parser.add_argument("--dl-mbps", type=int, default=80, help="Downlink throughput in Mbps for cases 5 & 6")
+    parser.add_argument("--ul-mbps", type=int, default=80, help="Uplink throughput in Mbps for cases 5 & 6")
     parser.add_argument("--lab", default="qa-lab-01@10.0.150.116")
     parser.add_argument("--lab-password", default="senao1234#")
     parser.add_argument("--device-password", default="Sen@0ubRNwk$")
@@ -123,6 +125,8 @@ def main() -> int:
         stand=args.stand,
         trex_server=args.trex_server,
         traffic=args.traffic,
+        dl_mbps=args.dl_mbps,
+        ul_mbps=args.ul_mbps,
         l2_bts_iface=args.l2_bts_iface,
         l2_cpe_iface=args.l2_cpe_iface,
     )

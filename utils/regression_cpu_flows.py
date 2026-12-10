@@ -74,6 +74,8 @@ class CpuMonitorConfig:
     trex_server: str = "192.168.1.2"
     trex_script_deployed: bool = False
     traffic: str = "trex"
+    dl_mbps: int = TREX_DL_MBPS
+    ul_mbps: int = TREX_UL_MBPS
     l2_bts_iface: str = "enp4s0"
     l2_cpe_iface: str = "enp1s0"
     repo_root: Path = field(default_factory=lambda: Path(__file__).resolve().parent.parent)
@@ -661,8 +663,10 @@ def capture_with_trex(cfg: CpuMonitorConfig, *, settle_s: int) -> tuple[list[Cpu
     samples: list[CpuSample] = []
     capture_started: float | None = None
     next_due = 0.0
+    dl_offer = max(1, int(cfg.dl_mbps))
+    ul_offer = max(1, int(cfg.ul_mbps))
     print(
-        f"[cpu] TRex {endpoint['server']} DL {TREX_DL_MBPS} Mbps UL {TREX_UL_MBPS} Mbps",
+        f"[cpu] TRex {endpoint['server']} DL {dl_offer} Mbps UL {ul_offer} Mbps",
         flush=True,
     )
     print(
@@ -726,8 +730,8 @@ def capture_with_trex(cfg: CpuMonitorConfig, *, settle_s: int) -> tuple[list[Cpu
         trex_server_cores=int(endpoint["cores"]),
         trex_server_startup_s=int(endpoint["startup_s"]),
         trex_su_count=1,
-        trex_dl_bw=f"{TREX_DL_MBPS}M",
-        trex_ul_bw=f"{TREX_UL_MBPS}M",
+        trex_dl_bw=f"{dl_offer}M",
+        trex_ul_bw=f"{ul_offer}M",
         trex_packet_size=1500,
         trex_direction="bidi",
         trex_protocol="udp",
@@ -751,7 +755,7 @@ def capture_with_trex(cfg: CpuMonitorConfig, *, settle_s: int) -> tuple[list[Cpu
     dl_vals = [row.dl_mbps for row in samples if row.dl_mbps is not None]
     ul_vals = [row.ul_mbps for row in samples if row.ul_mbps is not None]
     note = (
-        f"TRex DL {TREX_DL_MBPS}M UL {TREX_UL_MBPS}M"
+        f"TRex DL {dl_offer}M UL {ul_offer}M"
         f" measured DL {_avg(dl_vals):.1f} UL {_avg(ul_vals):.1f}"
     )
     return samples, note
@@ -813,6 +817,8 @@ def capture_with_l2(cfg: CpuMonitorConfig, *, settle_s: int) -> tuple[list[CpuSa
     settle = max(0, int(settle_s))
     ready_at = float(settle + TREX_READY_S)
     duration = settle + TREX_READY_S + capture_s
+    dl_offer = max(1, int(cfg.dl_mbps))
+    ul_offer = max(1, int(cfg.ul_mbps))
     cmd = [
         sys.executable,
         "-u",
@@ -824,7 +830,7 @@ def capture_with_l2(cfg: CpuMonitorConfig, *, settle_s: int) -> tuple[list[CpuSa
         "--frame-sizes",
         str(L2_FRAME_SIZE),
         "--rate-mbps",
-        str(L2_DL_MBPS),
+        str(dl_offer),
         "--duration",
         str(duration),
         "--stats-interval",
@@ -849,7 +855,7 @@ def capture_with_l2(cfg: CpuMonitorConfig, *, settle_s: int) -> tuple[list[CpuSa
         cmd = ["sudo", "-n", *cmd]
     print(
         f"[cpu] L2 {cfg.l2_bts_iface}->{cfg.l2_cpe_iface} "
-        f"DL {L2_DL_MBPS} Mbps UL {L2_UL_MBPS} Mbps VLAN 21 {L2_FRAME_SIZE}B",
+        f"DL {dl_offer} Mbps UL {ul_offer} Mbps VLAN 21 {L2_FRAME_SIZE}B",
         flush=True,
     )
     print(
@@ -949,7 +955,7 @@ def capture_with_l2(cfg: CpuMonitorConfig, *, settle_s: int) -> tuple[list[CpuSa
     dl_vals = [row.dl_mbps for row in samples if row.dl_mbps is not None]
     ul_vals = [row.ul_mbps for row in samples if row.ul_mbps is not None]
     note = (
-        f"L2 DL {L2_DL_MBPS}M UL {L2_UL_MBPS}M {L2_FRAME_SIZE}B VLAN 21"
+        f"L2 DL {dl_offer}M UL {ul_offer}M {L2_FRAME_SIZE}B VLAN 21"
         f" measured DL {_avg(dl_vals):.1f} UL {_avg(ul_vals):.1f}"
     )
     return samples, note

@@ -19,6 +19,8 @@ CPE_IP="${CPE_IP:-192.168.3.21}"
 DURATION="${DURATION:-10}"
 SETTLE="${SETTLE:-30}"
 POLL="${POLL:-5}"
+DL_MBPS="${DL_MBPS:-80}"
+UL_MBPS="${UL_MBPS:-80}"
 NO_LINK_CLOSED="${NO_LINK_CLOSED:-true}"
 LINK_CLOSED="${LINK_CLOSED:-true}"
 NO_LINK_OPEN="${NO_LINK_OPEN:-true}"
@@ -39,6 +41,8 @@ Options:
   --duration MINUTES       Minutes to record each case (default: 10)
   --settle SECONDS         Seconds before the first sample (default: 30)
   --poll SECONDS           Seconds between samples (default: 5)
+  --dl-mbps MBPS           Downlink Mbps for cases 5 & 6 (default: 80)
+  --ul-mbps MBPS           Uplink Mbps for cases 5 & 6 (default: 80)
   --no-link-closed BOOL    Case 1 (default: true)
   --link-closed BOOL       Case 2 (default: true)
   --no-link-open BOOL      Case 3 (default: true)
@@ -58,6 +62,8 @@ while [[ $# -gt 0 ]]; do
     --duration) DURATION="$2"; shift 2 ;;
     --settle) SETTLE="$2"; shift 2 ;;
     --poll) POLL="$2"; shift 2 ;;
+    --dl-mbps) DL_MBPS="$2"; shift 2 ;;
+    --ul-mbps) UL_MBPS="$2"; shift 2 ;;
     --no-link-closed) NO_LINK_CLOSED="$2"; shift 2 ;;
     --link-closed) LINK_CLOSED="$2"; shift 2 ;;
     --no-link-open) NO_LINK_OPEN="$2"; shift 2 ;;
@@ -92,6 +98,8 @@ POST_DATA=(
   --data-urlencode "Duration=${DURATION}"
   --data-urlencode "Settle=${SETTLE}"
   --data-urlencode "Poll=${POLL}"
+  --data-urlencode "DL Mbps=${DL_MBPS}"
+  --data-urlencode "UL Mbps=${UL_MBPS}"
   --data-urlencode "NO_LINK_CLOSED=${NO_LINK_CLOSED}"
   --data-urlencode "LINK_CLOSED=${LINK_CLOSED}"
   --data-urlencode "NO_LINK_OPEN=${NO_LINK_OPEN}"

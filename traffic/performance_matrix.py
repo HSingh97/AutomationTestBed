@@ -38,7 +38,7 @@ enable_flush()
 from config.defaults import PERFORMANCE_DEFAULTS, TRAFFIC_DEFAULTS
 
 # Default bidirectional split when --ratios is unset.
-FIXED_DL_UL_RATIO = "75:25"
+FIXED_DL_UL_RATIO = "50:50"
 # DUT "Auto" DL/UL (UCI dlulratio=0). TRex offer uses equal 50:50 share.
 AUTO_DL_UL_RATIO = "auto"
 AUTO_TREX_TRAFFIC_RATIO = "50:50"
